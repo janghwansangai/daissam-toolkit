@@ -1594,6 +1594,20 @@ namespace BrowserSheriff {
     RegisteredWaitHandle recorderWait;
     CameraForm cameraView;
     bool snipSave=false;
+    // v0.46.3 확장이 ‘고른 그림을 편집기로’ 열려고 건넨 표. 끝나면(저장 · 그만둠) 상태 파일에 표와 파일 이름을 남긴다 —
+    // 확장은 그 표가 나타날 때까지 상태를 물어 보고, 이름으로 그림을 받아 간다(shot-read). 맥과 같은 약속.
+    string snipTicket="",lastSnipTicket="",lastSnipFile="";
+    void ReportSnip(string ticket,string file){
+      if(string.IsNullOrEmpty(ticket))return;
+      lastSnipTicket=ticket;lastSnipFile=file??"";
+      PublishState();
+    }
+    // 표는 글자 · 숫자 · 빼기만, 64자까지(확장이 만든 UUID). 다른 것은 표 없이 예전처럼 저장 + 복사만 한다.
+    static string CleanTicket(string raw){
+      if(string.IsNullOrEmpty(raw)||raw.Length>64)return "";
+      foreach(char c in raw)if(!((c>='0'&&c<='9')||(c>='a'&&c<='z')||(c>='A'&&c<='Z')||c=='-'))return "";
+      return raw;
+    }
     // 확장이 알려 준 '지금 녹화 중인 화면'. 표시기와 카메라 창을 그 모니터에 띄운다.
     string recordDisplay="";
     // 확장에서 1초마다 소식이 온다. 한동안 조용하면 녹화 창이 사라진 것이다 — 스스로 거둔다.
@@ -2005,6 +2019,7 @@ namespace BrowserSheriff {
           camera=cameraView!=null&&!cameraView.IsDisposed&&cameraView.Visible,
           // 앱이 마지막으로 건넨 말. 트레이 풍선이 윈도우 설정 때문에 안 보일 수 있어 여기에도 둔다.
           notice=notice,noticeAt=noticeAt,noticeAtMs=noticeAtMs,
+          snipTicket=lastSnipTicket,snipFile=lastSnipFile,
           version=Presenter.Ver,started=DateTime.Now.ToString("HH:mm:ss")}),Encoding.UTF8);
       }catch{}
     }
@@ -2012,7 +2027,7 @@ namespace BrowserSheriff {
     void TakeCommand(){
       string raw;
       try{raw=File.ReadAllText(CommandFile,Encoding.UTF8);}catch{return;}
-      string action=null,ring=null,ringSize=null,dim=null,at=null,keys=null;
+      string action=null,ring=null,ringSize=null,dim=null,at=null,keys=null,ticket=null;
       try{
         using(JsonDocument document=JsonDocument.Parse(raw)){
           JsonElement root=document.RootElement,node;
@@ -2022,6 +2037,7 @@ namespace BrowserSheriff {
           if(root.TryGetProperty("dim",out node))dim=node.GetString();
           if(root.TryGetProperty("at",out node))at=node.GetString();
           if(root.TryGetProperty("keys",out node))keys=node.GetString();
+          if(root.TryGetProperty("ticket",out node)&&node.ValueKind==JsonValueKind.String)ticket=node.GetString();
         }
       }catch{return;}
       // 오래된 명령은 무시한다. 다음에 앱을 직접 켤 때 옛 명령이 되살아나면 안 된다.
@@ -2044,7 +2060,7 @@ namespace BrowserSheriff {
         case "focus": ToggleFocus(); break;
         case "snip": BeginSnip(); break;
         // 도크의 ‘선택 영역 캡처’. 브라우저 탭이 아니라 화면 전체에서 고른다(다른 앱·다른 모니터도).
-        case "snip-save": BeginSnip(true); break;
+        case "snip-save": BeginSnip(true,CleanTicket(ticket)); break;
         case "pin-clip": PinClipboard(); break;
         case "pins-clear": ClearPins(); break;
         case "pins-unlock": UnlockPins(); break;
@@ -2309,8 +2325,9 @@ namespace BrowserSheriff {
     }
     void BeginSnip(){BeginSnip(false);}
     // save 면 고른 조각을 핀으로 띄우지 않고 ‘캡처이미지’ 폴더에 저장하고 복사한다(도크의 선택 영역 캡처).
-    void BeginSnip(bool save){
-      if(snipper!=null)return;
+    void BeginSnip(bool save,string ticket=""){
+      // 이미 고르는 중이면 새 표는 곧바로 ‘그만둠’ 으로 알린다(확장이 기다리다 멈추지 않게).
+      if(snipper!=null){ReportSnip(ticket,"");return;}
       snipSave=save;
       // 모니터를 전부 덮는다. 다른 모니터 위의 앱도 고를 수 있어야 한다(사용자 보고).
       Rectangle area=SystemInformation.VirtualScreen;
@@ -2333,7 +2350,8 @@ namespace BrowserSheriff {
         shot=null;
       }
       foreach(PinForm pin in pins)pin.Show();
-      if(shot==null){RestoreAfterSnip();MessageBox.Show("화면을 읽지 못했습니다.");return;}
+      if(shot==null){RestoreAfterSnip();ReportSnip(ticket,"");MessageBox.Show("화면을 읽지 못했습니다.");return;}
+      snipTicket=save?ticket:"";
       Bitmap held=shot;
       snipper=new SnipForm(held,area);
       snipper.Done=delegate(Rectangle box){FinishSnip(box,held,area);};
@@ -2342,19 +2360,22 @@ namespace BrowserSheriff {
     }
     void FinishSnip(Rectangle box,Bitmap shot,Rectangle area){
       bool saving=snipSave;
+      // EndSnip 이 ‘그만둠’ 으로 알리지 않게 표를 먼저 가져온다. 결과는 아래에서 한 번만 알린다.
+      string ticket=snipTicket;snipTicket="";
       Bitmap cut=null;
       try{cut=shot.Clone(box,shot.PixelFormat);}catch{cut=null;}
       EndSnip();
-      if(cut==null){MessageBox.Show("조각을 잘라내지 못했습니다. 조금 더 넓게 끌어 주세요.");return;}
-      if(saving){SaveShot(cut);return;}
+      if(cut==null){ReportSnip(ticket,"");MessageBox.Show("조각을 잘라내지 못했습니다. 조금 더 넓게 끌어 주세요.");return;}
+      if(saving){SaveShot(cut,ticket);return;}
       AddPin(cut,new Point(area.Left+box.Left+box.Width/2,area.Top+box.Top+box.Height/2));
     }
     // 고른 조각을 폴더에 저장하고 클립보드에도 올린다. 둘 중 하나만 돼도 그렇게 알린다.
-    void SaveShot(Bitmap image){
+    void SaveShot(Bitmap image,string ticket=""){
       bool copied=false;
       try{Clipboard.SetImage(image);copied=true;}catch{}
       string name=Presenter.SavePin(image);
       try{image.Dispose();}catch{}
+      ReportSnip(ticket,name??"");
       if(name!=null&&copied)Tell("‘"+ShotsName+"’ 폴더에 저장하고 클립보드에 복사했습니다");
       else if(name!=null)Tell("‘"+ShotsName+"’ 폴더에 저장했습니다");
       else if(copied)Tell("클립보드에 복사했습니다 · 폴더에 저장하지 못했습니다");
@@ -2383,6 +2404,8 @@ namespace BrowserSheriff {
       PublishState();
     }
     void EndSnip(){
+      // Esc 등으로 그만두었다 — 기다리는 확장에 알린다.
+      if(snipTicket!=""){string gone=snipTicket;snipTicket="";ReportSnip(gone,"");}
       snipSave=false;
       if(snipper!=null){SnipForm gone=snipper;snipper=null;gone.Close();gone.Dispose();}
       RestoreAfterSnip();
@@ -2604,6 +2627,32 @@ namespace BrowserSheriff {
         }
       }catch{}
     }
+    // v0.46.3 앱이 화면에서 고른 조각(다있쌤-핀-….png)을 확장에 나눠 보낸다. 편집기로 열기 위해서다.
+    // 이 이름 모양 · ‘캡처이미지’ 폴더 안 · 64MB 까지만. 다른 파일은 절대 읽지 않는다. 무엇이 터져도 답은 한다.
+    static readonly System.Text.RegularExpressions.Regex SnipName=new System.Text.RegularExpressions.Regex("^다있쌤-핀-[0-9]{8}-[0-9]{6}(-[0-9]{1,4})?\\.png\\z");
+    static void ShotRead(JsonElement root){
+      try{
+        JsonElement node;
+        string name=root.TryGetProperty("name",out node)&&node.ValueKind==JsonValueKind.String?node.GetString():null;
+        if(name==null||name.Length>=80){Send(new{kind="shot-read",ok=false,message="그림 이름이 올바르지 않습니다."});return;}
+        name=name.Normalize(NormalizationForm.FormC);
+        if(!SnipName.IsMatch(name)){Send(new{kind="shot-read",ok=false,message="그림 이름이 올바르지 않습니다."});return;}
+        string file=Path.Combine(Shots,name);
+        FileInfo info=new FileInfo(file);
+        if(!info.Exists||info.Length<=0||info.Length>64L*1048576){Send(new{kind="shot-read",ok=false,message="고른 그림을 찾지 못했습니다."});return;}
+        long total=info.Length;
+        long offset=0;
+        if(root.TryGetProperty("offset",out node)&&node.ValueKind==JsonValueKind.Number&&node.TryGetInt64(out offset))offset=Math.Max(0,Math.Min(total,offset));
+        else offset=0;
+        byte[] chunk=new byte[(int)Math.Min(512*1024,total-offset)];
+        int got=0;
+        using(FileStream stream=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
+          stream.Seek(offset,SeekOrigin.Begin);
+          while(got<chunk.Length){int step=stream.Read(chunk,got,chunk.Length-got);if(step<=0)break;got+=step;}
+        }
+        Send(new{kind="shot-read",ok=true,name=name,offset=offset,size=total,chunk=Convert.ToBase64String(chunk,0,got)});
+      }catch{Send(new{kind="shot-read",ok=false,message="고른 그림을 읽지 못했습니다."});}
+    }
     static void CopyFile(string file){
       if(!Allowed(file)){Send(new{kind="error",message="바탕화면과 ‘캡처이미지’ 폴더의 캡처 파일만 클립보드에 올릴 수 있습니다."});return;}
       try{
@@ -2619,7 +2668,7 @@ namespace BrowserSheriff {
     }
     // Notice/NoticeAtMs: 앱이 마지막으로 건넨 말. 윈도우는 알림이 꺼져 있으면 트레이 풍선이
     // 안 보이므로(실기기 확인) 사이드바가 대신 보여 줄 수 있게 답에 실어 보낸다(v0.39.6 계약).
-    sealed class Shown {public bool Presenting,Focus,Running,Camera;public int Pins,Through;public string Keys,Notice;public long NoticeAtMs;}
+    sealed class Shown {public bool Presenting,Focus,Running,Camera;public int Pins,Through;public string Keys,Notice,SnipTicket,SnipFile;public long NoticeAtMs;}
     static int Count(JsonElement root,string key){
       JsonElement node;int value;
       if(!root.TryGetProperty(key,out node)||!node.TryGetInt32(out value))return 0;
@@ -2645,6 +2694,11 @@ namespace BrowserSheriff {
           if(root.TryGetProperty("notice",out node)&&node.ValueKind==JsonValueKind.String)now.Notice=node.GetString();
           long at;
           if(root.TryGetProperty("noticeAtMs",out node)&&node.ValueKind==JsonValueKind.Number&&node.TryGetInt64(out at))now.NoticeAtMs=at;
+          // 표를 아는 앱만 쓴다(v0.46.3). 옛 앱이 떠 있으면 없으므로 확장은 예전 길로 간다.
+          if(root.TryGetProperty("snipTicket",out node)&&node.ValueKind==JsonValueKind.String){
+            now.SnipTicket=node.GetString();
+            now.SnipFile=root.TryGetProperty("snipFile",out node)&&node.ValueKind==JsonValueKind.String?node.GetString():"";
+          }
         }
       }catch{return new Shown();}
       return now;
@@ -2654,21 +2708,23 @@ namespace BrowserSheriff {
       // running: 앱이 떠 있는지. keys: 앱이 지금 듣고 있는 조합(옛 앱이면 빠진다).
       bool running=now.Running||Alive();
       // notice/noticeAtMs: 앱이 건넨 말. 사이드바가 1분 안의 새 소식만 한 번 보여 준다.
-      if(now.Keys!=null)
-        Send(new{kind="presenter",ok=true,launched=launched,running=running,keys=now.Keys,
-          presenting=now.Presenting,focus=now.Focus,pins=now.Pins,through=now.Through,camera=now.Camera,
-          notice=now.Notice,noticeAtMs=now.NoticeAtMs});
-      else
-        Send(new{kind="presenter",ok=true,launched=launched,running=running,
-          presenting=now.Presenting,focus=now.Focus,pins=now.Pins,through=now.Through,camera=now.Camera,
-          notice=now.Notice,noticeAtMs=now.NoticeAtMs});
+      Dictionary<string,object> answer=new Dictionary<string,object>{
+        {"kind","presenter"},{"ok",true},{"launched",launched},{"running",running},
+        {"presenting",now.Presenting},{"focus",now.Focus},{"pins",now.Pins},{"through",now.Through},{"camera",now.Camera},
+        {"notice",now.Notice},{"noticeAtMs",now.NoticeAtMs}};
+      if(now.Keys!=null)answer["keys"]=now.Keys;
+      // 앱이 꺼져 있으면 곧 뜰 앱은 이 판(표를 안다)이다. 떠 있는 앱이 옛 판이면 두 값을 빼서 확장이 예전 길로 가게 한다.
+      if(now.SnipTicket!=null){answer["snipTicket"]=now.SnipTicket;answer["snipFile"]=now.SnipFile??"";}
+      // 떠 있는데 상태를 못 읽었으면 어느 판인지 모르니 빼 둔다(확장이 오지 않을 그림을 기다리지 않게).
+      else if(!running){answer["snipTicket"]="";answer["snipFile"]="";}
+      Send(answer);
     }
     // 사이드바 도크의 명령을 트레이 앱으로 넘긴다. Chrome 이 띄운 이 프로세스와 앱은 별개다.
     static void Forward(JsonElement root){
       Dictionary<string,string> payload=new Dictionary<string,string>();
       // 여기 적힌 이름만 앱까지 간다. 'keys' 를 빠뜨려 사용자가 바꾼 단축키가 윈도우에서는
       // 한 번도 앱에 닿지 않았다. 확장 background.js 에도 같은 목록이 있다 — 둘 다 고칠 것.
-      foreach(string key in new[]{"action","ring","ringSize","dim","blur","keys"}){
+      foreach(string key in new[]{"action","ring","ringSize","dim","blur","keys","ticket"}){
         JsonElement node;
         if(root.TryGetProperty(key,out node)&&node.ValueKind==JsonValueKind.String)payload[key]=node.GetString();
       }
@@ -2853,6 +2909,7 @@ namespace BrowserSheriff {
           else if(type=="copy-file"){JsonElement fileNode;if(root.TryGetProperty("file",out fileNode))CopyFile(fileNode.GetString());}
           else if(type=="presenter")Forward(root);
           else if(type=="shot")Shot(root);
+          else if(type=="shot-read")ShotRead(root);
           else if(type=="ocr")Ocr(root);
           else if(type=="recorder")Recorder(root);
           else if(type=="recorder-watch"){watchingRecorder=true;Send(new{kind="recorder",watching=true});}

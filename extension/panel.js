@@ -1224,36 +1224,35 @@ event('cap-full','click',()=>runCapture('full','','페이지를 내려가며 찍
 // 끌어서 고르기는 단추 하나다(예전의 ‘화면 영역 · 다른 앱 · 다른 모니터’ 를 합쳤다 — 사용자와 정한 정리안).
 // 발표 도우미 앱이 있으면 화면 전체에서 고르고(다른 앱 · 다른 모니터도, 고른 곳은 폴더 저장 + 복사),
 // 없으면 이 탭 안에서 고른다(‘캡처 후’ 설정대로). 앱은 고른 그림을 파일로 저장하므로 편집기로 바로 열 수 없다.
-// ‘편집기에서 꾸미기’ 면 앱에 맡기지 않는다 — 앱은 고른 그림을 폴더 저장 + 복사만 해서, 편집기가 열리지 않고
-// 저장만 되었다(사용자 보고, 맥 · 윈도우 모두). 확장이 탭 안에서 고르면 ‘캡처 후’ 설정대로 편집기가 열린다.
-const areaByApp=()=>capOptions.after!=='editor';
+// 선택 영역은 서비스 워커(areaPick)가 누가 고를지 정한다. 앱이 있으면 앱이 화면 전체에서 고르고(브라우저를 앞으로 올리지 않는다),
+// ‘편집기에서 꾸미기’ 면 고른 그림을 받아 편집기로 연다(v0.46.3). 앱이 없거나, 그림을 넘기지 못하는 옛 앱이면 이 탭 안에서 고른다.
+let areaHands=null;   // 앱이 고른 그림을 편집기로 넘길 수 있는지(마지막으로 물어본 값)
 async function areaCapture(){
-  if(!areaByApp()){await runCapture('area','','페이지에서 끌어 고르세요 — 고른 곳을 편집기로 엽니다. Esc 로 그만둡니다.');return;}
   if(await hideThenPick('snip-save',''))return;
-  try{
-    await api('presenter-command',{action:'snip-save'});
-    capSay('화면에서 끌어 고르세요 · Esc 로 그만둡니다. 다른 앱·다른 모니터도 됩니다 — 고른 곳은 ‘캡처이미지’ 폴더에 저장하고 복사합니다.');
-    showAreaMode(true);
+  const how=await api('area-pick');
+  if(how?.app){
+    capSay(how.editor?'화면에서 끌어 고르세요 · Esc 로 그만둡니다. 다른 앱·다른 모니터도 됩니다 — 고르면 편집기로 엽니다.'
+      :'화면에서 끌어 고르세요 · Esc 로 그만둡니다. 다른 앱·다른 모니터도 됩니다 — 고른 곳은 ‘캡처이미지’ 폴더에 저장하고 복사합니다.');
     return;
-  }catch{ showAreaMode(false); }
-  await runCapture('area','','페이지에서 끌어 캡처할 곳을 고르세요. Esc 로 그만둡니다.');
+  }
+  await runCapture('area','',capOptions.after==='editor'?'페이지에서 끌어 고르세요 — 고른 곳을 편집기로 엽니다. Esc 로 그만둡니다.':'페이지에서 끌어 캡처할 곳을 고르세요. Esc 로 그만둡니다.');
 }
 event('cap-area','click',areaCapture);
 // 선택 영역 단추가 지금 어느 방식으로 찍는지 단추 아래에 적는다. 같은 단추가 앱 유무에 따라 달리 움직이므로
 // 보여 주지 않으면 헷갈린다(사용자 보고).
 function showAreaMode(app){
   $('cap-area-mode').replaceChildren();
-  if(!areaByApp()){
-    const b=document.createElement('b');b.textContent='선택 영역: 이 탭 안에서 고릅니다';
-    $('cap-area-mode').append(b,' — ‘캡처 후’ 가 편집기에서 꾸미기라 고른 곳을 편집기로 엽니다.'+(app?' 다른 앱 · 다른 모니터까지 고르려면 ‘캡처 후’ 를 저장 · 복사로 바꾸세요.':' 다른 앱 · 다른 모니터까지 고르려면 발표 도우미 앱을 설치하고(발표 탭) ‘캡처 후’ 를 저장 · 복사로 바꾸세요.'));
-    return;
-  }
+  const editor=capOptions.after==='editor',whole=app&&(!editor||areaHands===true);
   const b=document.createElement('b');
-  b.textContent=app?'선택 영역: 화면 전체에서 고릅니다':'선택 영역: 이 탭 안에서 고릅니다';
-  $('cap-area-mode').append(b,app?' — 다른 앱 · 다른 모니터도. 고른 곳은 캡처이미지 폴더 저장 + 복사(발표 도우미).':' — 다른 앱 · 다른 모니터까지 고르려면 발표 도우미 앱을 설치하세요(발표 탭).');
+  b.textContent=whole?'선택 영역: 화면 전체에서 고릅니다':'선택 영역: 이 탭 안에서 고릅니다';
+  let text;
+  if(whole)text=editor?' — 다른 앱 · 다른 모니터도. 고른 곳을 편집기로 엽니다.':' — 다른 앱 · 다른 모니터도. 고른 곳은 캡처이미지 폴더 저장 + 복사(발표 도우미).';
+  else if(app)text=' — 지금 발표 도우미는 고른 그림을 편집기로 넘기지 못합니다. 새 발표 도우미를 설치하면 화면 전체에서 골라 편집기로 엽니다.';
+  else text=(editor?' — 고른 곳을 편집기로 엽니다.':'')+' — 다른 앱 · 다른 모니터까지 고르려면 발표 도우미 앱을 설치하세요(발표 탭).';
+  $('cap-area-mode').append(b,text);
 }
 async function checkAreaMode(){
-  try{ await api('presenter-command',{action:'state'}); showAreaMode(true); }catch{ showAreaMode(false); }
+  try{ const s=await api('presenter-command',{action:'state'}); areaHands=typeof s?.snipTicket==='string'; showAreaMode(true); }catch{ showAreaMode(false); }
 }
 event('cap-delay','click',()=>runCapture('delay','',`${$('cap-delay-sec').value}초 뒤에 찍습니다. 원하는 화면을 띄워 두세요(확장 아이콘에 남은 초가 보입니다).`));
 event('cap-ocr','click',()=>runCapture('ocr','','글자를 뽑을 곳을 페이지에서 끌어 고르세요.'));

@@ -3,6 +3,7 @@ import {validateNote,checkQuota,noteKey,parseNoteKey,noteGroups,validateNoteId,v
 import {cleanBackup,mergedNotes,planNotes,planMarks,mergeImages,collectBackup,plainBackup,openBackup,IMAGES_PER_NOTE,IMAGES_TOTAL} from './lib/backup.js';
 import {backupName,sortBackups,pruneList,fingerprint,worthKeeping,deviceTag,READ_CHUNK,CHANGE_GAP_MINUTES} from './lib/autobackup.js';
 import {captureAndDeliver,captureOptions,targetTab,pickTabArea,TAB_BLOCKED} from './capture-core.js';
+import {deliver} from './lib/shots.js';
 const RULE=701;
 const HOST='app.browsersheriff.presenter';
 // 개발자 모드로 올린 판의 확장 ID. 스토어 판과 함께 깔려 있으면 잠금 화면이 둘 겹칠 수 있어 잠금 화면에 어느 판인지 적는다.
@@ -739,7 +740,59 @@ async function blockedCapture(mode,after){
   await chrome.windows.create({url:chrome.runtime.getURL('grab.html')+'#'+hash,type:'popup',width:440,height:470,focused:true});
   return '이 화면은 Chrome 이 확장에게 바로 찍게 두지 않습니다. 열린 작은 창에서 ‘화면 고르기’ 를 누르고 찍을 탭이나 화면을 고르세요.';
 }
-async function quickCapture(mode){ return runCapture(mode,{notify:true,widen:true}); }
+async function quickCapture(mode){
+  // 선택 영역은 앱이 있으면 앱이 화면 전체에서 고른다 — 브라우저를 앞으로 올려 찍으려던 창을 가리지 않는다(사용자 보고).
+  if(mode==='area'){ const how=await areaPick().catch(()=>({tab:true})); if(!how.tab)return how; }
+  return runCapture(mode,{notify:true,widen:true});
+}
+// ── 선택 영역: 누가 고를지(v0.46.3) ──
+// 탭 안에서 고르려면 그 브라우저 창을 앞으로 올려야 해서, 떠 있는 도크 · 단축키로 찍을 때 찍으려던 다른 창이 가려졌다
+// (사용자 보고, 맥 · 윈도우). 그래서 앱이 있으면 늘 앱이 화면 전체에서 고르고 브라우저는 그대로 둔다. ‘편집기에서 꾸미기’ 면
+// 앱에 표(ticket)를 건네고, 앱이 그 표와 저장한 파일 이름을 상태에 남기면 그림을 받아 편집기로 연다. 표를 모르는 옛 앱이면
+// 브라우저가 이미 앞에 있을 때만 탭 안에서 고르고(편집기로), 아니면 앱이 저장 + 복사만 한다(가리지 않는 쪽을 고른다).
+// 돌려주는 것: {tab:true} 면 부른 쪽이 탭 안에서 고른다. {app:true,editor} 면 앱이 고르는 중이다.
+async function browserInFront(){ const w=await chrome.windows.getLastFocused().catch(()=>null); return w?.focused===true&&w.type==='normal'; }
+async function areaPick(){
+  await capturable();
+  const {after}=await captureOptions();
+  let before;
+  try{ before=await presenterSay({type:'presenter',action:'state'}); }catch{ return {tab:true}; }   // 앱이 없다
+  if(!before||before.ok===false)return {tab:true};
+  const hands=typeof before.snipTicket==='string';
+  if(after==='editor'&&!hands&&await browserInFront())return {tab:true};
+  const ticket=after==='editor'&&hands?crypto.randomUUID():'';
+  // 앱이 화면을 멈춰 찍는 순간에 책갈피가 끼지 않게 잠깐 숨긴다.
+  sideHold++;setTimeout(()=>{sideHold--;sideTabTell().catch(()=>{});},1500);
+  await sideTabTell().catch(()=>{});
+  let reply;
+  try{ reply=await presenterSay({type:'presenter',action:'snip-save',...(ticket?{ticket}:{})}); }catch{ return {tab:true}; }
+  if(reply?.ok===false)return {tab:true};
+  if(ticket)snipToEditor(ticket).catch(error=>tell('선택 영역 캡처',String(error?.message||error)));
+  return {app:true,editor:!!ticket};
+}
+// 앱이 표를 돌려줄 때까지 상태를 묻고(최대 5분), 저장된 조각을 나눠 받아 편집기로 연다. 그만두면(파일 이름이 비면) 조용히 끝낸다.
+// exclusive 밖에서 돈다 — 고르는 동안 메모 저장 같은 다른 일을 막지 않는다.
+async function snipToEditor(ticket){
+  const end=Date.now()+5*60*1000;
+  let file=null;
+  while(Date.now()<end){
+    await new Promise(resolve=>setTimeout(resolve,350));
+    let now;
+    try{ now=await presenterSay({type:'presenter',action:'state'}); }catch{ return; }   // 앱이 꺼졌다
+    if(now?.snipTicket===ticket){ file=String(now.snipFile||''); break; }
+  }
+  if(!file)return;
+  const parts=[];let offset=0,size=1;
+  while(offset<size&&parts.length<160){
+    const part=await presenterSay({type:'shot-read',name:file,offset});
+    if(!part?.ok||typeof part.chunk!=='string')throw new Error(String(part?.message||'고른 그림을 읽지 못했습니다.'));
+    const bytes=Uint8Array.from(atob(part.chunk),c=>c.charCodeAt(0));
+    if(!bytes.length)break;
+    parts.push(bytes);offset+=bytes.length;size=Number(part.size)||0;
+  }
+  if(!parts.length||offset<size)throw new Error('고른 그림을 끝까지 받지 못했습니다. ‘캡처이미지’ 폴더에는 저장되어 있습니다.');
+  await deliver(new Blob(parts,{type:'image/png'}),'editor',{title:'화면 캡처',mode:'area'});
+}
 // 발표 명령을 보내는 '오래 여는 통로'. sendNativeMessage 는 부를 때마다 도우미 프로세스를
 // 새로 띄운다 — 윈도우에서는 한 번에 0.8초가 걸리고, 슬라이더를 끄는 0.7초 동안 프로세스가
 // 13개까지 쌓여 합쳐 465MB 를 썼다(윈도우 세션 실측). 통로를 하나 열어 두면 프로세스도
@@ -857,6 +910,10 @@ async function sidePick(action,after,wait){
   sideHold++;setTimeout(()=>{sideHold--;sideTabTell().catch(()=>{});},wait+1500);
   await sideTabTell().catch(()=>{});
   await new Promise(resolve=>setTimeout(resolve,wait));
+  if(action==='snip-save'){
+    const how=await areaPick().catch(()=>({tab:true}));
+    return how.tab?runCapture('area',{...(after?{after}:{}),notify:true}):how;
+  }
   let why=null;
   try{ const reply=await presenterSay({type:'presenter',action}); if(reply?.ok!==false)return {app:true}; why=Error(String(reply.message||'발표 도우미 앱에 명령을 전달하지 못했습니다.')); }
   catch(error){ why=appError(error); }
@@ -881,7 +938,7 @@ async function sideDock(action,tab){
   if(action==='focus')return say((await say('state'))?.focus?'focus-off':'focus-on');
   if(action==='snip')return sidePick('snip','',150);
   // 캡처는 캡처 탭의 ‘캡처 후’ 설정대로. 편집기면 앱(폴더 저장 + 복사만 한다)에 맡기지 않고 탭 안에서 고른다.
-  if(action==='area')return (await captureOptions()).after==='editor'?runCapture('area',{notify:true}):sidePick('snip-save','',150);
+  if(action==='area')return sidePick('snip-save','',150);   // 누가 고를지는 areaPick 이 정한다
   if(action==='full')return runCapture('full',{notify:true});
   if(action==='lock')return lock('button');
   if(action==='pop'){
@@ -1023,6 +1080,8 @@ chrome.runtime.onMessage.addListener((m,sender,reply)=>{
       await sideTabTell(undefined,true);
       return m.on===true;
     }
+    // 사이드바 · 따로 띄운 도크의 선택 영역. {tab:true} 면 부른 쪽이 탭 안에서 고른다.
+    if(m.type==='area-pick')return areaPick();
     if(m.type==='side-pick'){if((await state()).locked)throw new Error('먼저 프로필 잠금을 해제하세요.');return sidePick(m.action==='snip'?'snip':'snip-save',m.after&&String(m.after),550);}
     if(m.type==='side-panel'){
       const windowId=Number(m.windowId);

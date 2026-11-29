@@ -459,6 +459,10 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
     var snipMore:[SnipOverlay]=[]
     // 고른 조각을 핀으로 띄울지(기본), ‘캡처이미지’ 폴더에 저장하고 복사할지.
     var snipSave=false
+    // v0.46.3 확장이 ‘고른 그림을 편집기로’ 열려고 건넨 표. 끝나면(저장 · 그만둠) 상태 파일에 표와 파일 이름을 남긴다 —
+    // 확장은 그 표가 나타날 때까지 상태를 물어 보고, 이름으로 그림을 받아 간다(shot-read).
+    var snipTicket=""
+    var lastSnip:(ticket:String,file:String)=("","")
     // 조각을 내는 동안 확대·집중 모드를 잠시 끄고, 끝나면 이 값으로 되돌린다.
     var snipRestore:(CGFloat,Bool)?
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -803,7 +807,8 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
         syncWheelTap()
         guard let file=Presenter.stateFile else {return}
         try? FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
-        let payload:[String:Any]=["presenting":active,"focus":focus,"pins":pins.count,"hotkeys":hotKeys.count,"through":pins.filter{$0.through}.count,"keys":Keys.text(combos),"badge":badge != nil,"camera":camera != nil]
+        let payload:[String:Any]=["presenting":active,"focus":focus,"pins":pins.count,"hotkeys":hotKeys.count,"through":pins.filter{$0.through}.count,"keys":Keys.text(combos),"badge":badge != nil,"camera":camera != nil,
+                                  "snipTicket":lastSnip.ticket,"snipFile":lastSnip.file]
         try? JSONSerialization.data(withJSONObject:payload).write(to:file)
     }
     @objc func toggleFocus(){
@@ -1000,7 +1005,11 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
         case "focus": toggleFocus()
         case "snip": snipAction()
         // 도크의 ‘선택 영역 캡처’. 브라우저 탭이 아니라 화면 전체에서 고른다(다른 앱·다른 모니터도).
-        case "snip-save": snipSaveAction()
+        case "snip-save":
+            // 표는 글자 · 숫자 · 빼기만, 64자까지(확장이 만든 UUID). 다른 것은 표 없이 예전처럼 저장 + 복사만 한다.
+            let raw=info["ticket"] ?? ""
+            let ticket=raw.count<=64 && raw.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0=="-") }) ? raw : ""
+            Task { await beginSnip(save:true,ticket:ticket) }
         case "pin-clip": pinClipboard()
         case "pins-clear": clearPins()
         case "pins-unlock": unlockPins()
@@ -1199,19 +1208,29 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
     }
     // save 면 고른 조각을 핀으로 띄우지 않고 ‘캡처이미지’ 폴더에 저장하고 클립보드에 복사한다.
     // 모니터가 여러 대면 화면마다 덮개를 하나씩 올린다 — 다른 모니터 위의 앱도 고를 수 있어야 한다.
-    @MainActor func beginSnip(save: Bool=false) async {
-        guard snip==nil else { return }
+    // 표를 받은 고르기가 끝났다. 확장이 기다리고 있으면 상태 파일로 알려 준다(file 이 비면 그만둔 것).
+    func reportSnip(_ ticket: String, _ file: String){
+        guard !ticket.isEmpty else { return }
+        lastSnip=(ticket,file)
+        publishState()
+    }
+    @MainActor func beginSnip(save: Bool=false, ticket: String="") async {
+        // 이미 고르는 중이면 새 표는 곧바로 ‘그만둠’ 으로 알린다(확장이 기다리다 멈추지 않게).
+        guard snip==nil else { reportSnip(ticket,""); return }
         guard CGPreflightScreenCaptureAccess() else {
             CGRequestScreenCaptureAccess()
             tell("화면 기록 권한을 허용해 주세요")
             openSettings("Privacy_ScreenCapture")
+            reportSnip(ticket,"")
             return
         }
         guard #available(macOS 14.0,*) else {
             tell("화면 조각 잘라내기는 macOS 14 이상에서 됩니다")
+            reportSnip(ticket,"")
             return
         }
         snipSave=save
+        snipTicket=save ? ticket : ""
         // 확대 중이면 눈에 보이는 위치와 실제 화면 좌표가 어긋난다. 조각 내는 동안만 원래 크기로 돌린다.
         snipRestore=(scale,focus)
         if active {
@@ -1256,13 +1275,15 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
     }
     func finishSnip(box: NSRect, screen: NSScreen, shot: CGImage){
         let saving=snipSave
+        // endSnip 이 ‘그만둠’ 으로 알리지 않게 표를 먼저 가져온다. 결과는 아래에서 한 번만 알린다.
+        let ticket=snipTicket; snipTicket=""
         endSnip()
         // CGImage 는 원점이 왼쪽 위, 화면 좌표는 왼쪽 아래다.
         let factor=CGFloat(shot.width)/max(1,screen.frame.width)
         let pixels=CGRect(x:box.minX*factor,y:(screen.frame.height-box.maxY)*factor,
                           width:box.width*factor,height:box.height*factor).integral
         guard pixels.width>=1, pixels.height>=1, let cut=shot.cropping(to:pixels) else {
-            tell("조금 더 넓게 끌어 주세요"); return
+            tell("조금 더 넓게 끌어 주세요"); reportSnip(ticket,""); return
         }
         let image=NSImage(cgImage:cut,size:NSSize(width:box.width,height:box.height))
         guard saving else {
@@ -1273,12 +1294,15 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
         board.clearContents()
         let copied=board.writeObjects([image])
         let saved=Presenter.savePin(image)
+        reportSnip(ticket,saved ?? "")
         if saved != nil && copied { tell("‘캡처이미지’ 폴더에 저장하고 클립보드에 복사했습니다") }
         else if saved != nil { tell("‘캡처이미지’ 폴더에 저장했습니다") }
         else if copied { tell("클립보드에 복사했습니다 · 폴더에 저장하지 못했습니다") }
         else { tell("저장도 복사도 하지 못했습니다") }
     }
     func endSnip(){
+        // Esc 등으로 그만두었다 — 기다리는 확장에 알린다.
+        if !snipTicket.isEmpty { let ticket=snipTicket; snipTicket=""; reportSnip(ticket,"") }
         snip?.vanish(); snip=nil
         for panel in snipMore { panel.vanish() }
         snipMore=[]
@@ -2620,6 +2644,24 @@ enum NativeHost {
         return homes.contains(full.deletingLastPathComponent().path)
             && full.pathExtension.lowercased() == "png" && FileManager.default.fileExists(atPath:full.path)
     }
+    // v0.46.3 앱이 화면에서 고른 조각(다있쌤-핀-….png)을 확장에 나눠 보낸다. 편집기로 열기 위해서다.
+    // 이 이름 모양 · ‘캡처이미지’ 폴더 안 · 64MB 까지만. 다른 파일은 절대 읽지 않는다.
+    static let snipPattern = try! NSRegularExpression(pattern:"^다있쌤-핀-[0-9]{8}-[0-9]{6}(-[0-9]{1,4})?\\.png\\z")
+    static func shotRead(_ message: [String:Any]) {
+        func fail(_ text: String) { send(["kind":"shot-read","ok":false,"message":text]) }
+        guard let raw = message["name"] as? String, raw.utf16.count < 80 else { fail("그림 이름이 올바르지 않습니다."); return }
+        let name = raw.precomposedStringWithCanonicalMapping
+        guard snipPattern.firstMatch(in:name,range:NSRange(name.startIndex...,in:name)) != nil,
+              let folder = Shots.folder else { fail("그림 이름이 올바르지 않습니다."); return }
+        let path = folder.appendingPathComponent(name)
+        let total = (try? FileManager.default.attributesOfItem(atPath:path.path)[.size] as? Int) ?? -1
+        guard total > 0, total <= 64 * 1_048_576 else { fail("고른 그림을 찾지 못했습니다."); return }
+        let offset = max(0, min(total, message["offset"] as? Int ?? 0))
+        guard let handle = try? FileHandle(forReadingFrom:path) else { fail("고른 그림을 열지 못했습니다."); return }
+        defer { try? handle.close() }
+        guard (try? handle.seek(toOffset:UInt64(offset))) != nil, let chunk = try? handle.read(upToCount:512 * 1024) else { fail("고른 그림을 읽지 못했습니다."); return }
+        send(["kind":"shot-read","ok":true,"name":name,"offset":offset,"size":total,"chunk":(chunk ?? Data()).base64EncodedString()])
+    }
     // 확장의 캡처 도구가 만든 그림을 바탕화면 ‘캡처이미지’ 폴더에 저장하고 클립보드에 올린다.
     // 확장은 바탕화면에 쓸 수 없고(내려받기 폴더뿐), 서비스 워커는 클립보드를 만질 수 없다.
     // 이름은 ‘다있쌤-스크린샷-’ 으로 한다. ‘다있쌤-캡처-’ 는 메모 자동 가져오기가 읽는 이름이다.
@@ -2804,6 +2846,7 @@ enum NativeHost {
             send(["kind":"state","collecting":true])
         case "stop": collecting = false; send(["kind":"state","collecting":false])
         case "copy-file": copyFile(message["file"] as? String ?? "")
+        case "shot-read": shotRead(message)
         case "shot": shot(message)
         case "ocr": ocr(message)
         case "recorder": recorderOut(message)
@@ -2824,12 +2867,18 @@ enum NativeHost {
         // running: 앱이 떠 있는지. 꺼져 있으면 단축키도 듣지 않으므로 사이드바가 그렇게 알린다.
         guard alive, let file = Presenter.stateFile, let data = try? Data(contentsOf:file),
               let object = try? JSONSerialization.jsonObject(with:data) as? [String:Any] else {
-            return ["presenting":false,"focus":false,"pins":0,"through":0,"camera":false,"running":alive]
+            var none:[String:Any]=["presenting":false,"focus":false,"pins":0,"through":0,"camera":false,"running":alive]
+            // 앱이 꺼져 있으면 곧 뜰 앱은 이 판(표를 안다)이다. 떠 있는데 상태를 못 읽었으면 어느 판인지 모르니 빼 둔다
+            // (확장이 오지 않을 그림을 기다리지 않게 — 예전 길로 간다).
+            if !alive { none["snipTicket"]=""; none["snipFile"]="" }
+            return none
         }
         var answer:[String:Any]=["presenting":object["presenting"] as? Bool ?? false,"focus":object["focus"] as? Bool ?? false,
                 "pins":object["pins"] as? Int ?? 0,"through":object["through"] as? Int ?? 0,
                 "camera":object["camera"] as? Bool ?? false,"running":true]
         if let keys=object["keys"] as? String { answer["keys"]=keys }
+        // 표를 아는 앱만 이 둘을 쓴다. 옛 앱이 떠 있으면 없으므로 확장은 예전 길로 간다.
+        if let ticket=object["snipTicket"] as? String { answer["snipTicket"]=ticket; answer["snipFile"]=object["snipFile"] as? String ?? "" }
         return answer
     }
     static func forward(_ message: [String:Any]) {
