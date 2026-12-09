@@ -835,11 +835,27 @@ namespace BrowserSheriff {
       Clamp();Invalidate();
     }
     // 핀이 화면 밖으로 완전히 나가면 다시 잡을 수 없다. 늘 일부는 보이게 끌어 둔다.
+    // 어느 모니터든 작업 영역에 일부가 보이면 그대로 둔다. 한 모니터 안에만 가두면 모니터 사이 가장자리에
+    // 붙은 사이드바·작업 표시줄이 줄여 놓은 작업 영역에 막혀 옆 모니터로 넘어가지 못한다(사용자 보고).
+    // 어디에도 보이지 않으면 가장 조금 옮겨서 보이게 되는 모니터로 끌어 둔다.
     void Clamp(){
-      Rectangle room=Screen.FromRectangle(Natural).WorkingArea;
-      int x=Math.Min(Math.Max(Natural.X,room.Left-Natural.Width+60),room.Right-60);
-      int y=Math.Min(Math.Max(Natural.Y,room.Top-Natural.Height+60),room.Bottom-40);
-      Natural=new Rectangle(x,y,Natural.Width,Natural.Height);
+      Rectangle best=Natural;long least=long.MaxValue;
+      foreach(Screen screen in Screen.AllScreens){
+        Rectangle room=screen.WorkingArea;
+        int x=Math.Min(Math.Max(Natural.X,room.Left-Natural.Width+60),room.Right-60);
+        int y=Math.Min(Math.Max(Natural.Y,room.Top-Natural.Height+60),room.Bottom-40);
+        long moved=Math.Abs((long)x-Natural.X)+Math.Abs((long)y-Natural.Y);
+        if(moved<least){least=moved;best=new Rectangle(x,y,Natural.Width,Natural.Height);}
+      }
+      Natural=best;
+    }
+    // 끄는 동안 막혀서 못 간 만큼은 잡은 자리에 남겨 둔다. 그래야 커서를 계속 끌면 핀이 막힌 곳
+    // (모니터 사이 사이드바 등)을 건너 다시 커서를 따라온다. 버리면 핀이 막힌 자리에 그대로 머문다.
+    void DragTo(Point now){
+      int wantX=Natural.X+now.X-grab.X,wantY=Natural.Y+now.Y-grab.Y;
+      Natural=new Rectangle(wantX,wantY,Natural.Width,Natural.Height);Clamp();
+      grab=new Point(now.X-(wantX-Natural.X),now.Y-(wantY-Natural.Y));
+      host.PlacePins();
     }
     public void Place(){if(Bounds!=Natural)Bounds=Natural;}
     // 작은 핀에서는 단추가 다 들어가지 않는다. 들어가는 만큼만 그린다.
@@ -998,11 +1014,7 @@ namespace BrowserSheriff {
     }
     protected override void OnMouseMove(MouseEventArgs e){
       if(drawing){
-        if(dragging){
-          Point now=Control.MousePosition;
-          Natural=new Rectangle(Natural.X+now.X-grab.X,Natural.Y+now.Y-grab.Y,Natural.Width,Natural.Height);
-          grab=now;Clamp();host.PlacePins();
-        }
+        if(dragging)DragTo(Control.MousePosition);
         else if(stretching>=0){
           PointF here=ToImage(e.Location);
           RectangleF box=stretchFrom;
@@ -1033,13 +1045,9 @@ namespace BrowserSheriff {
         base.OnMouseMove(e);return;
       }
       if(cropping){if(grabbed>=0)CropMove(e.Location);base.OnMouseMove(e);return;}
-      if(dragging){
-        Point now=Control.MousePosition;
-        // 확대 중에도 커서가 보이는 자리는 실제 자리와 같다(커서를 축으로 잘라 내기 때문).
-        // 그래서 실제 이동량을 그대로 더하면 보이는 대로 끌린다.
-        Natural=new Rectangle(Natural.X+now.X-grab.X,Natural.Y+now.Y-grab.Y,Natural.Width,Natural.Height);
-        grab=now;Clamp();host.PlacePins();
-      }
+      // 확대 중에도 커서가 보이는 자리는 실제 자리와 같다(커서를 축으로 잘라 내기 때문).
+      // 그래서 실제 이동량을 그대로 더하면 보이는 대로 끌린다.
+      if(dragging)DragTo(Control.MousePosition);
       base.OnMouseMove(e);
     }
     protected override void OnMouseUp(MouseEventArgs e){
