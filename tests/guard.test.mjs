@@ -121,6 +121,41 @@ test('여러 번 겹쳐 주입돼도 잠금 화면은 하나이고 입력 차단
   assert.equal(env.events.get('keydown').length, 1, '옛 가드들의 듣는 쪽이 모두 걷혔다');
 });
 
+// ── 상태를 알기 전에는 사람의 입력만 막는다 ─────────────────────────────
+// 구글 드라이브는 다운로드할 때 빈 틀을 새로 만들고 곧바로 그 안의 <a download> 를 스크립트로 누른다(a.click()).
+// 새 틀의 가드가 서비스 워커의 답(몇 ms)을 기다리며 모든 클릭을 막아서 다운로드가 취소됐다(사용자 보고, v0.46.5).
+function fire(env, type, trusted) {
+  let prevented = false;
+  for (const f of env.events.get(type) || []) f({type, isTrusted: trusted, key: '', composedPath: () => [], preventDefault() { prevented = true; }, stopImmediatePropagation() {}});
+  return prevented;
+}
+test('답이 오기 전에는 사람의 입력만 막고, 페이지 스크립트의 클릭 · 폼 제출은 통과시킨다', async () => {
+  const env = guardEnv();
+  let answer;
+  env.run(() => new Promise(resolve => { answer = resolve; })); await tick();
+  assert.equal(fire(env, 'click', false), false, '스크립트의 a.click() 은 통과(드라이브 다운로드)');
+  assert.equal(fire(env, 'submit', true), false, '스크립트의 폼 제출(requestSubmit · 단추 click())은 통과');
+  assert.equal(fire(env, 'click', true), true, '사람의 클릭은 막는다');
+  assert.equal(fire(env, 'mousedown', true), true);
+  assert.equal(fire(env, 'keydown', true), true, '사람의 키 입력은 막는다');
+  assert.equal(fire(env, 'wheel', true), true, '휠도 막는다');
+  answer({ok: true, data: {locked: true, name: 'Test', revision: 1}}); await tick();
+  assert.equal(fire(env, 'click', false), true, '잠긴 것이 확인되면 스크립트의 클릭도 예전처럼 막는다');
+  assert.equal(fire(env, 'submit', true), true);
+  assert.equal(fire(env, 'click', true), true);
+});
+test('풀린 것이 확인되면 사람의 입력도 스크립트도 막지 않는다', async () => {
+  const env = guardEnv();
+  env.run(async () => ({ok: true, data: {locked: false, name: 'Test', revision: 1}})); await tick();
+  for (const [type, trusted] of [['click', true], ['click', false], ['submit', true], ['keydown', true]]) assert.equal(fire(env, type, trusted), false, type + ' ' + trusted);
+});
+test('서비스 워커가 답하지 못해도 페이지 스크립트는 막지 않고, 사람의 입력은 계속 막는다', async () => {
+  const env = guardEnv();
+  env.run(async () => { throw new Error('서비스 워커가 아직 없다'); }); await tick(); await tick();
+  assert.equal(fire(env, 'click', false), false);
+  assert.equal(fire(env, 'click', true), true);
+});
+
 // 서비스 워커가 깰 때마다 열린 탭에 guard.js 를 다시 넣지 않는다. 새 페이지는 manifest 가 넣어 준다.
 import {createChrome} from './chrome-mock.mjs';
 test('열린 탭에 잠금 화면을 넣는 일은 확장이 켜진 뒤 한 번만 한다', async () => {

@@ -4,7 +4,7 @@
   // (사용자 보고). 새 것이 ‘잠금’을 확인해 자기 화면을 올린 뒤에야 옛것을 걷는다 — 아래 retire().
   const previous=globalThis.__browserSheriffGuard||null;
   const stale=[...document.querySelectorAll('[data-browser-sheriff-guard]')];
-  let host, controls=[], locked=true, revision=-1, wheelZoom=false, zoomAt=0, retired=false;
+  let host, controls=[], locked=true, known=false, revision=-1, wheelZoom=false, zoomAt=0, retired=false;
   let armZoom=()=>{};   // 맥에서만 아래에서 채운다
   // macOS 에는 Command + 휠로 화면 크기를 바꾸는 기능이 없다. Windows 는 Ctrl + 휠이 이미 한다.
   const onMac=/Mac/i.test((typeof navigator!=='undefined'&&(navigator.platform||navigator.userAgent))||'');
@@ -20,7 +20,7 @@
   function listen(target,type,fn,options){target.addEventListener(type,fn,options);cleanups.push(()=>target.removeEventListener(type,fn,options));}
   const topFrame=window===window.top;
   function render(s) {
-    if(s.revision<revision)return;revision=s.revision;
+    if(s.revision<revision)return;revision=s.revision;known=true;
     wheelZoom=s.wheelZoom!==false;
     locked=!!s.locked;
     blockScrolling(locked);if(locked)armZoom(false);
@@ -61,6 +61,11 @@
   const BLOCK={capture:true,passive:false};
   const block=type=>e=>{
     if(!runtimeAlive()){instance.dispose();return;}
+    // 상태를 알기 전(새로 생긴 틀은 서비스 워커의 답이 오기까지 몇 ms)에는 사람의 입력만 막는다. 페이지 스크립트가
+    // 스스로 일으킨 것(a.click() 같은 isTrusted=false, 스크립트의 폼 제출)까지 막으면, 빈 틀을 새로 만들자마자 그 안의
+    // 다운로드 링크를 누르는 구글 드라이브의 다운로드가 취소된다(사용자 보고, v0.46.5). 잠금이 지키는 것은 사람의 사용이다.
+    // 사람이 하는 제출은 클릭 · Enter 를 거치는데 그 둘은 이미 막히므로, 상태를 모를 때 오는 submit 은 스크립트의 것이다.
+    if(!known&&(!e.isTrusted||type==='submit'))return;
     if(locked&&type==='keydown'&&e.key==='Tab'&&topFrame){
       e.preventDefault();e.stopImmediatePropagation();
       const index=controls.indexOf(host?.shadowRoot?.activeElement);
