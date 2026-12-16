@@ -224,6 +224,8 @@ test('타이머·시보·알림음이 알람과 소리로 이어진다',async()=
   const t=await send('tool-timer',{seconds:90});
   assert.ok(t.data.endsAt>Date.now());
   assert.ok(mock.alarmNames2.has('utility-timer'));
+  // 알람은 끝 시각이 지나야 온다. v0.47.0 부터 끝 시각 전에 온 알람(다시 시작하기 전의 옛 알람)은 무시한다 — tests/clock.test.mjs
+  mock.data.local.timerEndsAt=Date.now()-1;
   mock.events.alarmsEvent.emit({name:'utility-timer'});
   await new Promise(r=>setTimeout(r,40));
   assert.equal(mock.notified.at(-1).title,'타이머','알림이 뜬다');

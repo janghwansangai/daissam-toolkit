@@ -4,6 +4,7 @@ import {HOT_DEFAULTS,HOT_ORDER,HOT_LABEL,hotShow,hotFromEvent,hotCheck,hotText,h
 import {deliver,toBase64,putShot,editorURL} from './lib/shots.js';
 import {KIND_LABEL} from './lib/autobackup.js';
 import {collectBackup,sealBackup,plainBackup,openBackup,describeBackup,checkPassphrase,MAX_FILE_BYTES} from './lib/backup.js';
+import {TIMER_KEYS,watchState,watchText,timerText,timerView} from './lib/clock.js';
 const $=id=>document.getElementById(id);
 let noteOrder=[],folderOrder=[],marksOpenUntil=0;
 // 비밀 메모(v0.43.0): 지금 열어 둔 비밀 메모 하나. 다른 메모로 옮기거나 사이드바가 가려지거나 잠기면 비운다.
@@ -1444,10 +1445,8 @@ function watchLapList(){
     $('watch-laps').append(row);
   });
 }
-function watchFace(ms){
-  const total=Math.floor(ms/100);
-  return `${String(Math.floor(total/600)).padStart(2,'0')}:${String(Math.floor(total/10)%60).padStart(2,'0')}.${total%10}`;
-}
+// 떠 있는 시계(clock.js)와 같은 글자로(lib/clock.js). 한 시간이 안 되면 예전과 같다.
+function watchFace(ms){return watchText(ms);}
 function watchDraw(){$('watch-face').textContent=watchFace(watchHeld+(watchFrom?Date.now()-watchFrom:0));}
 event('watch-go','click',()=>{
   if(watchFrom){watchHeld+=Date.now()-watchFrom;watchFrom=0;}
@@ -1465,24 +1464,60 @@ event('watch-zero','click',()=>{
 });
 
 // ── 타이머 (사이드바를 닫아도 서비스 워커의 알람이 지킨다) ──────────────
-let timerTick=null;
-function timerDraw(endsAt){
+// v0.47.0: 떠 있는 시계와 같은 저장값(timerEndsAt · timerLeft · timerSet · timerDoneAt)을 그린다. 어느 쪽이 바꿔도 storage 변화로 함께 다시 그린다.
+// ‘멈추기’ 는 잠깐 멈춤(남은 시간 보존), 멈춘 뒤 같은 자리의 ‘초기화’ 가 처음으로 돌린다 — 떠 있는 시계의 멈춤 · 초기화와 같은 뜻.
+let timerTick=null,timerNow={},timerDue=0;
+function timerDraw(){
   clearInterval(timerTick);timerTick=null;
-  if(!endsAt){$('timer-go').textContent='타이머 시작';return;}
   const paint=()=>{
-    const left=Math.max(0,Math.round((endsAt-Date.now())/1000));
-    $('timer-go').textContent=`${String(Math.floor(left/60)).padStart(2,'0')}:${String(left%60).padStart(2,'0')} 남음`;
-    if(left<=0){clearInterval(timerTick);timerTick=null;$('timer-go').textContent='타이머 시작';}
+    const v=timerView(timerNow,Date.now());
+    $('timer-go').textContent=v.phase==='run'?`${timerText(v.left)} 남음`:v.phase==='pause'?`${timerText(v.left)} · 이어서`:'타이머 시작';
+    $('timer-stop').textContent=v.phase==='run'?'멈추기':'초기화';
+    // 끝나는 순간을 본 쪽이 알린다(알람은 늦을 수 있다). 서비스 워커가 한 번만 울리게 거른다.
+    if(v.due&&timerDue!==v.endsAt){timerDue=v.endsAt;api('tool-timer-done',{endsAt:v.endsAt}).catch(()=>{});}
+    if(v.phase!=='run'&&timerTick){clearInterval(timerTick);timerTick=null;}
+    return v.phase;
   };
-  paint();timerTick=setInterval(paint,500);
+  if(paint()==='run')timerTick=setInterval(paint,200);
 }
+// 떠 있는 시계에서 정한 시간(1·3·5·10분)을 입력칸에도 보인다. 고치는 중이면 건드리지 않는다.
+function timerInputs(){
+  const set=Number(timerNow.timerSet)||0;
+  if(!set||[$('timer-min'),$('timer-sec')].includes(document.activeElement))return;
+  $('timer-min').value=Math.floor(set/60);$('timer-sec').value=set%60;
+}
+function timerTake(values){for(const k of TIMER_KEYS)if(k in values)timerNow[k]=Number(values[k])||0;}
 event('timer-go','click',async()=>{
+  if(timerView(timerNow,Date.now()).phase==='pause'){timerTake(await api('tool-timer-resume'));timerDraw();notice('남은 시간부터 이어서 갑니다.');return;}
   const seconds=Number($('timer-min').value||0)*60+Number($('timer-sec').value||0);
   if(seconds<1){notice('시간을 정해 주세요.');return;}
-  timerDraw((await api('tool-timer',{seconds})).endsAt);
+  const {endsAt}=await api('tool-timer',{seconds});
+  timerTake({timerEndsAt:endsAt,timerLeft:0,timerSet:Math.min(10800,seconds),timerDoneAt:0});timerDraw();
   notice('타이머를 맞췄습니다. 사이드바를 닫아도 울립니다.');
 });
-event('timer-stop','click',async()=>{await api('tool-timer-stop');timerDraw(0);notice('타이머를 멈췄습니다.');});
+event('timer-stop','click',async()=>{
+  if(timerView(timerNow,Date.now()).phase==='run'){timerTake(await api('tool-timer-pause'));timerDraw();notice('타이머를 멈췄습니다. ‘이어서’ 를 누르면 남은 시간부터 갑니다.');return;}
+  await api('tool-timer-stop');timerTake({timerEndsAt:0,timerLeft:0,timerDoneAt:0});timerDraw();notice('타이머를 초기화했습니다.');
+});
+// 떠 있는 큰 시계(v0.47.0). 서비스 워커가 작은 창을 띄우고(이미 있으면 앞으로 부름), 그 창에서 한 번 더 누르면 맨 앞에 뜬다.
+event('clock-float','click',async()=>{
+  const r=await api('clock-float');
+  notice(r?.raised==='float'?'시계는 이미 화면 맨 앞에 떠 있습니다(테두리가 깜빡이는 창).':'가운데 뜬 작은 창의 ‘시계를 맨 앞에 띄우기’ 를 한 번 더 눌러 주세요.');
+});
+// 다른 곳(떠 있는 시계 · 다른 창의 사이드바)이 바꾼 스톱워치 · 타이머를 따라 그린다.
+chrome.storage.onChanged.addListener((changes,area)=>{
+  if(area!=='local')return;
+  if(changes.watch){
+    const w=watchState(changes.watch.newValue);
+    watchFrom=w.from;watchHeld=w.held;watchLaps=w.laps;
+    watchRun();watchLapList();
+  }
+  if(TIMER_KEYS.some(k=>changes[k])){
+    for(const k of TIMER_KEYS)if(changes[k])timerNow[k]=Number(changes[k].newValue)||0;
+    timerDraw();
+    if(changes.timerSet)timerInputs();
+  }
+});
 
 // ── 수업 시보 ───────────────────────────────────────────────────────────
 function bellRow(value){
@@ -1909,7 +1944,7 @@ event('rec-open','click',()=>chrome.windows.create({url:chrome.runtime.getURL('r
 event('cam-open','click',()=>chrome.windows.create({url:chrome.runtime.getURL('camera.html'),type:'popup',width:820,height:860}));
 
 async function loadTools(){
-  const local=await chrome.storage.local.get(['bellTimes','bellOn','toneBell','volumeBell','toneAlarm','volumeAlarm','timerEndsAt','teams','watch','soundError']);
+  const local=await chrome.storage.local.get(['bellTimes','bellOn','toneBell','volumeBell','toneAlarm','volumeAlarm',...TIMER_KEYS,'teams','watch','soundError']);
   $('bell-rows').replaceChildren();
   for(const time of local.bellTimes||[])bellRow(time);
   if(!(local.bellTimes||[]).length)bellRow('09:00');
@@ -1921,12 +1956,12 @@ async function loadTools(){
   $('alarm-volume').value=local.volumeAlarm??60;
   $('vol-out').textContent=$('alarm-volume').value+'%';
   $('sound-note').textContent=local.soundError?('지난번 소리 재생 오류: '+local.soundError):'';
-  if(local.timerEndsAt&&local.timerEndsAt>Date.now())timerDraw(local.timerEndsAt);
+  timerTake(local);timerDraw();timerInputs();
   teams=Array.isArray(local.teams)&&local.teams.length?local.teams:[{name:'',score:0},{name:'',score:0},{name:'',score:0},{name:'',score:0}];
   drawTeams();
   // 스톱워치는 사이드바를 닫아도 흐른다. 저장해 둔 시점에서 이어 그린다.
-  const kept=local.watch||{};
-  watchFrom=Number(kept.from)||0;watchHeld=Number(kept.held)||0;watchLaps=Array.isArray(kept.laps)?kept.laps:[];
+  const kept=watchState(local.watch);
+  watchFrom=kept.from;watchHeld=kept.held;watchLaps=kept.laps;
   watchRun();watchLapList();
 }
 loadTools().catch(()=>{});

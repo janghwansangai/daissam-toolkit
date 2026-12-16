@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>다있쌤 시계</title>
+<link rel="stylesheet" href="clock.css">
+</head>
+<body class="opener">
+<!-- 이 창은 ‘늘 위에 뜨는 시계’ 를 여는 주인이다. Chrome 은 그런 창을 누른 순간에만 열어 준다(사이드바에서는 열리지 않음). -->
+<main id="launch" class="launch">
+  <button id="float" class="float-go" type="button">📌 시계를 맨 앞에 띄우기</button>
+  <p>한 번만 더 누르면 다른 창들 위에 떠 있는 시계가 열립니다.<br>Chrome 이 이런 창을 <b>누른 순간에만</b> 열어 주기 때문입니다.</p>
+</main>
+<main id="holder" class="launch" hidden>
+  <p class="big">⏱ 시계가 화면 맨 앞에 떠 있습니다.</p>
+  <p>이 작은 창을 닫으면 떠 있는 시계도 함께 닫힙니다.<br>시계는 모서리를 끌어 크기를 바꾸고, 위쪽을 끌어 옮길 수 있습니다.</p>
+  <div class="row"><button id="find" class="plain" type="button">시계 찾기</button><button id="close" class="plain" type="button">시계 닫기</button></div>
+</main>
+<p id="fallback" class="fallback" hidden></p>
+<div id="here" class="here" hidden></div>
+<script type="module" src="clock.js"></script>
+</body>
+</html>

@@ -1,0 +1,85 @@
+/* 떠 있는 시계(v0.47.0). 이 파일 하나를 팝업 창과 ‘늘 위에 뜨는 창’ 이 함께 쓴다(그 창에는 주소로 이어 붙인다 — 글꼴 주소가
+   이 파일 기준으로 풀린다). 멀리서 읽히도록: 숫자는 창 크기에 맞춰 커지고, 같은 폭 숫자(tabular)라 흐르는 동안 흔들리지 않는다.
+   밝은/어두운 화면 모두 숫자와 바탕의 대비가 15:1 이상. 끝나면 바탕 전체가 빨갛게 바뀐다(움직임 줄이기 설정이면 깜빡이지 않음). */
+@font-face{font-family:'Pretendard Variable';font-style:normal;font-weight:45 920;font-display:swap;
+  src:url('fonts/PretendardVariable.woff2') format('woff2-variations')}
+/* 밝기는 OS 설정을 따른다. 단, Chrome 은 늘 위에 뜨는 창 안을 OS 와 상관없이 ‘어두움’ 으로 알린다(156 실측) —
+   그래서 clock.js 가 팝업(OS 를 따름)에서 읽은 값을 data-theme 으로 그 창에 적는다. data-theme 이 있으면 그것을 따른다. */
+:root{color-scheme:light;
+  --bg:#ffffff;--ink:#0d1512;--muted:#59645e;--btn:#eceee8;--btn-ink:#173b36;--go:#173b36;--go-ink:#ffffff;
+  --warn:#c62a1c;--bar:#173b36;--track:#e3e6df;--done:#cf3428;--done-alt:#8f1d14;
+  font-family:-apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Pretendard Variable','Segoe UI',sans-serif}
+:root[data-theme="dark"]{color-scheme:dark;
+  --bg:#0c110f;--ink:#ffffff;--muted:#a3ada7;--btn:#1f2724;--btn-ink:#e9efe6;--go:#dff39c;--go-ink:#0f1f19;
+  --warn:#ff6b5b;--bar:#dff39c;--track:#28312d}
+@media (prefers-color-scheme:dark){:root:not([data-theme]){color-scheme:dark;
+  --bg:#0c110f;--ink:#ffffff;--muted:#a3ada7;--btn:#1f2724;--btn-ink:#e9efe6;--go:#dff39c;--go-ink:#0f1f19;
+  --warn:#ff6b5b;--bar:#dff39c;--track:#28312d}}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);overflow:hidden}
+button{font-family:inherit;cursor:pointer}
+button:focus-visible{outline:3px solid #7fa83a;outline-offset:2px}
+
+/* ── 팝업(여는 창) ── */
+.launch{height:100%;display:flex;flex-direction:column;justify-content:center;gap:12px;padding:18px 20px}
+.launch p{margin:0;font-size:13px;line-height:1.55;color:var(--muted);text-align:center}
+.launch p.big{font-size:16px;font-weight:700;color:var(--ink)}
+.float-go{border:0;border-radius:16px;background:var(--go);color:var(--go-ink);font-size:19px;font-weight:800;line-height:1.3;padding:24px 14px;width:100%}
+.float-go:hover{filter:brightness(1.08)}
+.launch .row{display:flex;gap:8px;justify-content:center}
+.plain{border:0;border-radius:10px;background:var(--btn);color:var(--btn-ink);font-size:13px;font-weight:700;padding:9px 14px}
+.fallback{margin:0;padding:6px 10px;font-size:12px;line-height:1.4;color:var(--muted);text-align:center;border-bottom:1px solid var(--track)}
+body.inline{display:flex;flex-direction:column}
+.here{position:relative;flex:1 1 auto;min-height:0}
+
+/* ── 시계 ── */
+.clock{position:absolute;inset:0;display:flex;flex-direction:column;gap:7px;padding:8px 10px 10px;background:var(--bg);color:var(--ink);user-select:none;-webkit-user-select:none}
+.top{display:flex;justify-content:center;flex:none}
+.seg{display:inline-flex;background:var(--btn);border-radius:999px;padding:3px;gap:2px}
+.seg button{border:0;background:transparent;color:var(--muted);font-size:13px;font-weight:700;line-height:1;padding:7px 14px;border-radius:999px}
+.seg button[aria-selected="true"]{background:var(--bg);color:var(--ink);box-shadow:0 1px 3px #0003}
+.face{position:relative;flex:1 1 auto;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;overflow:hidden}
+.digits{display:block;font-weight:700;font-variant-numeric:tabular-nums;font-feature-settings:"tnum";line-height:1;letter-spacing:-.01em;white-space:nowrap;font-size:64px}
+/* 상태 글(멈춤 · 시간 끝! · 잠김)은 숫자 위 한 줄. 숫자는 그만큼 뺀 높이에 맞춘다(겹치지 않게). */
+.tag{flex:none;font-size:13px;font-weight:800;line-height:1.1;letter-spacing:.04em;color:var(--muted);pointer-events:none}
+.tag:empty{display:none}
+.clock[data-phase="pause"] .digits{opacity:.45}
+.clock[data-warn] .digits{color:var(--warn)}
+.bar{flex:none;height:7px;border-radius:4px;background:var(--track);overflow:hidden}
+.bar i{display:block;height:100%;width:100%;background:var(--bar);border-radius:4px;transition:width .3s linear}
+.presets{flex:none;display:flex;gap:6px;justify-content:center}
+.presets button{flex:1;max-width:76px;border:0;border-radius:10px;background:var(--btn);color:var(--btn-ink);font-size:14px;font-weight:700;line-height:1;padding:9px 4px}
+.presets button[aria-pressed="true"]{outline:2px solid var(--bar);outline-offset:-2px}
+.controls{flex:none;display:flex;gap:8px}
+.controls button{border:0;border-radius:12px;font-size:16px;font-weight:800;line-height:1;padding:12px 10px}
+.go{flex:1;background:var(--go);color:var(--go-ink)}
+.reset{flex:none;background:var(--btn);color:var(--btn-ink);padding-left:16px!important;padding-right:16px!important}
+.clock[data-phase="run"] .go{background:var(--btn);color:var(--btn-ink)}
+.clock[data-mode="watch"] .bar,.clock[data-mode="watch"] .presets,.clock[data-phase="run"] .presets{display:none}
+.toast{position:absolute;left:10px;right:10px;bottom:62px;margin:0;padding:7px 10px;border-radius:10px;background:var(--ink);color:var(--bg);font-size:12px;font-weight:600;line-height:1.35;text-align:center;opacity:0;pointer-events:none;transition:opacity .2s}
+.toast.on{opacity:.94}
+.clock[data-locked] .controls,.clock[data-locked] .presets,.clock[data-locked] .seg{opacity:.4}
+
+/* 타이머가 끝남: 바탕 전체가 빨강(처음 10초는 깜빡임) */
+.clock[data-mode="timer"][data-phase="done"]{--ink:#ffffff;--muted:#ffe1dc;--btn:#ffffff30;--btn-ink:#ffffff;--go:#ffffff;--go-ink:#a1241a;--track:#ffffff40;--bar:#ffffff;background:var(--done)}
+.clock[data-mode="timer"][data-phase="done"] .seg button[aria-selected="true"]{background:#ffffff;color:#a1241a}
+/* 끝난 화면은 멀리서 보는 것이 먼저 — 빠른 설정 · 막대를 거두고 ‘시간 끝!’ 을 창에 맞춰 키운다(다른 시간은 초기화 뒤에 고른다). */
+.clock[data-mode="timer"][data-phase="done"] .tag{font-size:max(16px,min(7vw,10vh));color:#ffffff}
+.clock[data-mode="timer"][data-phase="done"] .presets,.clock[data-mode="timer"][data-phase="done"] .bar{display:none}
+.clock[data-flash]{animation:dais-flash 1s steps(1,end) infinite}
+@keyframes dais-flash{50%{background:var(--done-alt)}}
+@media (prefers-reduced-motion:reduce){.clock[data-flash]{animation:none}}
+/* 사이드바의 ‘떠 있는 창’ 을 다시 누르면 자리를 알린다 */
+.clock.ping::after{content:"";position:absolute;inset:0;border:6px solid #7fa83a;pointer-events:none;animation:dais-ping .4s ease-in-out 3 alternate}
+@keyframes dais-ping{from{opacity:1}to{opacity:0}}
+
+/* 작게 줄이면 숫자만 남긴다. 단추는 마우스를 올리면 숫자 위에 뜬다. */
+@media (max-height:200px),(max-width:250px){
+  .top,.presets,.bar{display:none!important}
+  .clock{padding:4px 6px}
+  .tag{font-size:10px}
+  .controls{position:absolute;left:6px;right:6px;bottom:6px;opacity:0;pointer-events:none;transition:opacity .15s}
+  .clock:hover .controls,.clock:focus-within .controls{opacity:1;pointer-events:auto}
+  .controls button{padding:8px 6px;font-size:13px;box-shadow:0 2px 10px #0006}
+  .toast{bottom:44px}
+}

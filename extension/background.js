@@ -495,8 +495,46 @@ async function flushNotes() {
   await settleFlushAlarm();
 }
 chrome.alarms.onAlarm.addListener(a=>{if(a.name==='flush-notes') exclusive(async()=>{await ready;await flushNotes();});});
+// 타이머가 끝나는 길은 둘이다 — 알람, 그리고 그 순간을 화면에서 본 사이드바 · 떠 있는 시계(tool-timer-done).
+// 알람은 늦을 수 있다(스토어 판은 30초보다 짧은 알람을 30초에 울린다). 먼저 온 쪽이 끝내고 나중 것은 아무 일도 하지 않는다.
+// 끝 시각이 아직 멀었으면 끝내지 않는다 — 다시 시작한 타이머를 옛 알람이 끝내 버리지 않게.
+async function timerFinish(expected){
+  const {timerEndsAt=0}=await chrome.storage.local.get('timerEndsAt');
+  if(!(timerEndsAt>0)||(expected&&expected!==timerEndsAt)||Date.now()<timerEndsAt-1000)return false;
+  await chrome.alarms.clear('utility-timer');
+  await chrome.storage.local.set({timerEndsAt:0,timerLeft:0,timerDoneAt:Date.now()});
+  await announce('타이머','설정한 시간이 끝났습니다.','alarm');
+  return true;
+}
+async function timerState(){
+  const s=await chrome.storage.local.get(['timerEndsAt','timerLeft','timerSet','timerDoneAt']);
+  return {timerEndsAt:s.timerEndsAt||0,timerLeft:s.timerLeft||0,timerSet:s.timerSet||0,timerDoneAt:s.timerDoneAt||0};
+}
+// 떠 있는 시계(v0.47.0). Chrome 의 ‘늘 위에 뜨는 창’(Document Picture-in-Picture)은 사이드바에서 열면 약속만 지키고 창이 생기지
+// 않고(156 실측), 연 문서가 닫히면 함께 닫힌다(자동 숨김은 사이드바를 닫는다). 그래서 작은 팝업 창(clock.html)이 그 창의 주인이 되고,
+// 거기서 한 번 더 누르면(Chrome 은 누른 순간에만 연다) 시계가 뜨고 팝업은 내려간다. 창은 하나만 — 있으면 앞으로 부른다.
+async function clockFloat(){
+  const {clockWindow}=await chrome.storage.session.get('clockWindow');
+  const kept=Number.isInteger(clockWindow)?await chrome.windows.get(clockWindow).catch(()=>null):null;
+  if(kept){
+    // 시계가 이미 떠 있으면 그 시계가 깜빡여 자리를 알린다. 아직 띄우기 전이면 팝업을 다시 보인다.
+    let floating=false;
+    try{floating=(await chrome.runtime.sendMessage({type:'clock-raise'}))===true;}catch{}
+    if(floating)return {raised:'float'};
+    await chrome.windows.update(kept.id,{state:'normal',focused:true});
+    return {raised:'window'};
+  }
+  const width=380,height=300;
+  let base=null;
+  try{base=await chrome.windows.getLastFocused({windowTypes:['normal']});}catch{}
+  const where=base&&Number.isFinite(base.left)&&Number.isFinite(base.width)
+    ?{left:Math.round(base.left+(base.width-width)/2),top:Math.round(base.top+Math.max(40,(base.height-height)/3))}:{};
+  const win=await chrome.windows.create({url:chrome.runtime.getURL('clock.html'),type:'popup',width,height,focused:true,...where});
+  await chrome.storage.session.set({clockWindow:win.id});
+  return {opened:true};
+}
 chrome.alarms.onAlarm.addListener(a=>{
-  if(a.name==='utility-timer')exclusive(async()=>{await ready;await chrome.storage.local.set({timerEndsAt:0});await announce('타이머','설정한 시간이 끝났습니다.','alarm');});
+  if(a.name==='utility-timer')exclusive(async()=>{await ready;await timerFinish(0);});
   if(a.name.startsWith('bell-'))exclusive(async()=>{
     await ready;
     await announce('수업 시보',new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})+' 입니다.','bell');
@@ -1020,7 +1058,7 @@ async function fitRestoreAll(windowId){
 }
 function trusted(sender) { return sender.url?.startsWith(chrome.runtime.getURL('')); }
 chrome.runtime.onMessage.addListener((m,sender,reply)=>{
-  if(!m?.type || ['state-changed','lock-state','play-tone'].includes(m.type))return;
+  if(!m?.type || ['state-changed','lock-state','play-tone','clock-raise'].includes(m.type))return;
   // 책갈피를 누른 바로 그 순간에 열어야 Chrome 이 허락한다 — 줄 서기(exclusive)나 await 를 거치면 ‘누름’ 이 사라진다.
   if(m.type==='side-open'){
     const windowId=sender.tab?.windowId;
@@ -1211,6 +1249,8 @@ chrome.runtime.onMessage.addListener((m,sender,reply)=>{
     if(m.type==='auto-backup-open')return hostSay({type:'backup-open'});
     if(m.type==='auto-backup-set'){await chrome.storage.local.set({autoBackup:m.on!==false});return backupInfo();}
     if(m.type==='close-window'){const w=await chrome.windows.getCurrent();await chrome.windows.remove(w.id);return true;}
+    // 끝난 것을 알리는 일은 잠겨 있어도 한다 — 알람이 울리는 길(잠금을 보지 않음)과 같다. 고르는 것은 없고 끝 시각이 맞을 때만 끝낸다.
+    if(m.type==='tool-timer-done')return timerFinish(Number(m.endsAt)||0);
     if((await state()).locked || !(await state()).configured)throw new Error('먼저 프로필 잠금을 해제하세요.');
     // 캡처: mode 는 visible·area·full·delay·ocr. after 를 주면 설정 대신 그것을 쓴다(도크도 v0.46.2 부터 설정대로).
     if(m.type==='capture')return runCapture(String(m.mode||'visible'),{after:m.after&&String(m.after),notify:!!m.notify,widen:!!m.widen});
@@ -1278,15 +1318,46 @@ chrome.runtime.onMessage.addListener((m,sender,reply)=>{
     if(m.type==='tool-timer'){
       const seconds=Math.max(1,Math.min(10800,Number(m.seconds)||0));
       const endsAt=Date.now()+seconds*1000;
-      await chrome.storage.local.set({timerEndsAt:endsAt});
+      await chrome.storage.local.set({timerEndsAt:endsAt,timerLeft:0,timerSet:seconds,timerDoneAt:0});
       await chrome.alarms.create('utility-timer',{when:endsAt});
       return {endsAt};
     }
+    // 초기화 — 정해 둔 시간(timerSet)은 남긴다. 떠 있는 시계가 그 시간으로 돌아가 다시 시작할 수 있게.
     if(m.type==='tool-timer-stop'){
       await chrome.alarms.clear('utility-timer');
-      await chrome.storage.local.set({timerEndsAt:0});
+      await chrome.storage.local.set({timerEndsAt:0,timerLeft:0,timerDoneAt:0});
       return true;
     }
+    // 멈춤 · 이어서(v0.47.0). 멈추면 남은 ms 를 적어 두고 알람을 거둔다. 이을 때 그만큼 뒤로 새 끝 시각을 잡는다.
+    if(m.type==='tool-timer-pause'){
+      const {timerEndsAt=0}=await chrome.storage.local.get('timerEndsAt');
+      const left=timerEndsAt-Date.now();
+      if(timerEndsAt>0&&left>0){
+        await chrome.alarms.clear('utility-timer');
+        await chrome.storage.local.set({timerEndsAt:0,timerLeft:left});
+      }
+      return timerState();
+    }
+    if(m.type==='tool-timer-resume'){
+      const {timerLeft=0,timerEndsAt=0}=await chrome.storage.local.get(['timerLeft','timerEndsAt']);
+      if(timerLeft>0&&!(timerEndsAt>0)){
+        const endsAt=Date.now()+Math.min(timerLeft,10800*1000);
+        await chrome.storage.local.set({timerEndsAt:endsAt,timerLeft:0,timerDoneAt:0});
+        await chrome.alarms.create('utility-timer',{when:endsAt});
+      }
+      return timerState();
+    }
+    // 시간만 정해 둔다(떠 있는 시계의 1·3·5·10분). 흐르는 중에는 바꾸지 않는다 — 먼저 멈추거나 초기화.
+    if(m.type==='tool-timer-set'){
+      const {timerEndsAt=0}=await chrome.storage.local.get('timerEndsAt');
+      if(timerEndsAt>Date.now())throw Error('타이머가 가는 중입니다. 먼저 멈추거나 초기화해 주세요.');
+      const seconds=Math.max(1,Math.min(10800,Math.round(Number(m.seconds)||0)));
+      await chrome.alarms.clear('utility-timer');
+      await chrome.storage.local.set({timerEndsAt:0,timerLeft:0,timerSet:seconds,timerDoneAt:0});
+      return timerState();
+    }
+    // 떠 있는 시계 창(v0.47.0). 이미 있으면 새로 만들지 않고 앞으로 부른다.
+    if(m.type==='clock-float')return clockFloat();
     if(m.type==='tool-bells'){
       const times=(Array.isArray(m.times)?m.times:[]).filter(t=>/^([01]\d|2[0-3]):[0-5]\d$/.test(t)).slice(0,16);
       await chrome.storage.local.set({bellTimes:times,bellOn:!!m.on});
