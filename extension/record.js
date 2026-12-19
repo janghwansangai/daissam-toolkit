@@ -95,7 +95,8 @@ async function displayStream() {
   try {
     stream = await navigator.mediaDevices.getDisplayMedia({
       video: {frameRate: {ideal: 30}},
-      audio: want.sound,
+      // 소리에 통화용 처리(에코 · 잡음 제거, 자동 크기, 모노)를 Chrome 이 기본으로 켠다 — 끈다(녹음기와 같은 까닭, PROJECT 참고).
+      audio: want.sound ? {echoCancellation: false, noiseSuppression: false, autoGainControl: false} : false,
       selfBrowserSurface: 'exclude',   // 녹화 창 자신은 고를 수 없게
       systemAudio: want.sound ? 'include' : 'exclude',
       surfaceSwitching: 'include'

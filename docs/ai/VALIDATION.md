@@ -2,6 +2,20 @@
 
 갱신: 2026-09-21. 최초 저장소에는 실행 코드/Git이 없었으며 정상 커밋 기준은 없습니다. 이 기록은 자동 검사·테스트 UI·교차 빌드의 결과를 구분합니다.
 
+## v0.47.1 — 녹음기로 유튜브를 시스템 소리로 녹음하면 듣기 어렵던 것
+
+원인(실측, Chrome 159.0.8154.110 · CfT 156.0.8078.80): `getDisplayMedia({audio:true})` 로 받은 탭 · 화면 소리에 Chrome 이 통화용 처리(echoCancellation · noiseSuppression · autoGainControl 모두 true)를 기본으로 켜고 모노(channelCount 1)로 준다. 시험 신호: 꾸준한 음 0.20 → 0.03, 말소리 같은 짧은 소리 0.225 → 0.49 · 잘림 500여 샘플, 좌우가 같아짐. 트랙을 Web Audio 없이 바로 녹음해도 같음 · 비트레이트 128k → 192k 는 차이 없음(원인 아님).
+고침: 소리를 받는 getDisplayMedia 세 곳(`panel.js` 사이드바 녹음기 · `recorder.js` 별도 창 녹음기 · `record.js` 화면 녹화)에서 셋 다 false. 두 녹음기에 ‘컴퓨터 소리만이면 마이크를 끄라’ 안내 한 줄.
+
+| 검사 | 결과 |
+|---|---|
+| `npm run check` | 통과 |
+| `npm test` | 206/206(새 `tests/recorder-audio.test.mjs` 2: 소리를 받는 getDisplayMedia 는 셋 다 false · 안내 문구). 옛 panel.js · recorder.js 로는 1 FAIL |
+| `tests/e2e/recorder-audio.e2e.mjs`(새, 창 없음 · 스피커 무음 `--disable-audio-output` · 신호 탭을 `--auto-select-tab-capture-source-by-title` 로 고름 · 실제 단추로 녹음해 원본과 비교) | 12/12 — Chrome 159 · CfT 156. 옛 코드: 7 FAIL(지속음 0.011~0.033 · 모노 · 짧은 소리 0.495 · 잘림 502) |
+| 화면 녹화의 옛 길 | 고르기 창(chromeMediaSource 'desktop')은 처리 꺼짐 · 스테레오(0.20 · 0.224 그대로) → 그대로 둠. 'tab'(tabCapture)은 확장 아이콘을 눌러야 해 자동 측정 불가 · 그대로 |
+| 회귀 | `waste.e2e` 통과 |
+| 미검증 | 윈도우 실기기(화면 전체 시스템 소리) · 실제 유튜브 · 사람 귀 · 마이크와 함께 켰을 때의 울림(안내로만 대응) · 화면 녹화 실제 녹화 흐름 |
+
 ## v0.47.0 — 사이드바 스톱워치 · 타이머를 맨 앞에 떠 있는 큰 시계로
 
 방식: Chrome 의 Document Picture-in-Picture. 사이드바 단추 → 작은 팝업(`clock.html`) → 한 번 더 누름 → 맨 앞 시계(팝업은 최소화). 사이드바에서 바로 여는 길은 창이 생기지 않아(156 실측) 쓰지 않는다. 확장만 바뀜 · 새 권한 없음.

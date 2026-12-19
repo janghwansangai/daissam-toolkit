@@ -1755,7 +1755,10 @@ async function recOpenMic(){
 async function recOpenSystem(){
   // Chrome 은 소리만 달라고 하면 거절한다. 화면 트랙을 함께 받아 두고 쓰지 않는다.
   // 화면 트랙을 끄면 공유 자체가 끝나 소리도 함께 끊긴다.
-  const stream=await navigator.mediaDevices.getDisplayMedia({video:true,audio:true});
+  // Chrome 은 공유한 화면 · 탭의 소리에도 통화용 처리(에코 제거 · 잡음 제거 · 자동 크기)를 기본으로 켜고
+  // 한 채널(모노)로 준다(Chrome 159 실측). 유튜브 · 음악처럼 꾸준한 소리를 잡음으로 보고 깎고(0.20 → 0.03)
+  // 말소리 같은 부분은 두 배 넘게 키워 깨져서 듣기 어려웠다(사용자 보고). 셋 다 끄면 원래 소리 그대로 · 스테레오다.
+  const stream=await navigator.mediaDevices.getDisplayMedia({video:true,audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
   if(!stream.getAudioTracks().length){
     stream.getTracks().forEach(track=>track.stop());
     throw new Error('소리 없이 화면만 공유되었습니다. 공유 창에서 ‘소리 공유’를 켜고 다시 해 주세요.');
