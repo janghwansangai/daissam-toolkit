@@ -1,0 +1,82 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>마이크 허용 · 다있쌤</title><style>
+/* 사이드바의 녹음기 · 소음 측정기가 마이크를 쓰도록 한 번 허용받는 작은 창. 글꼴은 녹음기 창과 같다(윈도우는 Pretendard). */
+@font-face{font-family:'Pretendard Variable';font-style:normal;font-weight:45 920;font-display:swap;
+  src:url('fonts/PretendardVariable.woff2') format('woff2-variations')}
+:root{color-scheme:light}*{box-sizing:border-box}
+body{margin:0;padding:22px 24px;background:#fafbf5;color:#173b36;font:15px/1.65 -apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Pretendard Variable','Segoe UI',sans-serif}
+h1{font-size:20px;letter-spacing:-.5px;margin:0 0 6px}
+.lead{color:#4d5f55;font-size:13.5px;margin:0 0 16px}
+section{border:1px solid #e3e6db;border-radius:14px;padding:16px 18px;background:white}
+section[hidden]{display:none}
+section h2{font-size:16px;margin:0 0 8px}
+section.good{border-color:#9fc46b;background:#f3f9e7}
+section.bad{border-color:#e2b8ad;background:#fdf4f1}
+ol{margin:8px 0 4px;padding-left:22px}li{margin:3px 0}
+.row{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}
+button{font:inherit;font-size:14px;border:0;border-radius:10px;padding:11px 16px;cursor:pointer;background:#e8eddf;color:#173b36}
+button.primary{background:#173b36;color:#f6f9e9;font-weight:700}
+.where{display:inline-block;background:#173b36;color:#f6f9e9;border-radius:6px;padding:0 7px;font-weight:700}
+.why{color:#7d8877;font-size:12px;margin-top:8px;word-break:break-all}
+.note{color:#5d6b5f;font-size:12.5px;margin:14px 2px 0}
+</style></head><body>
+<h1>🎙 마이크 허용</h1>
+<p class="lead">사이드바의 <b>녹음기 · 소음 측정기</b>가 마이크를 쓰려면 한 번 허용해야 합니다. 사이드바 안에서는 Chrome 이 허용을 묻는 창을 띄우지 못해서 이 창에서 묻습니다.</p>
+
+<section id="asking">
+  <h2>Chrome 이 묻는 창에서 <span class="where">허용</span>을 눌러 주세요</h2>
+  이 창 위쪽(주소 줄 아래)에 ‘마이크 사용’을 묻는 작은 창이 떴습니다. <b>허용</b>을 누르세요. ‘이번에만’ 허용이 아니라 <b>계속 허용</b>하는 쪽을 고르면 다음부터 묻지 않습니다.
+</section>
+
+<section id="ok" class="good" hidden>
+  <h2>✅ 허용되었습니다</h2>
+  사이드바로 돌아가 <b>측정 시작</b>이나 <b>녹음</b>을 다시 눌러 주세요. 이 창은 곧 저절로 닫힙니다.
+</section>
+
+<section id="dismissed" hidden>
+  <h2>묻는 창이 닫혔습니다</h2>
+  허용을 누르지 않고 창이 닫혔습니다. 아래 <b>다시 묻기</b>를 눌러 주세요.
+  <div class="row"><button id="again" class="primary" type="button">다시 묻기</button></div>
+</section>
+
+<section id="blocked" class="bad" hidden>
+  <h2>마이크가 ‘차단’으로 되어 있습니다</h2>
+  전에 ‘차단’을 고르셨거나 Chrome 이 묻기를 멈춰서, 이제는 묻는 창이 뜨지 않습니다. Chrome 설정에서 직접 바꿔야 합니다.
+  <ol>
+    <li>아래 <b>Chrome 설정 열기</b>를 누릅니다(다있쌤의 권한 화면이 새 탭으로 열립니다).</li>
+    <li><b>마이크</b> 옆의 값을 <b>허용</b>으로 바꿉니다.</li>
+    <li>이 창으로 돌아오면 저절로 확인합니다. 그대로면 <b>다시 확인</b>을 누르세요.</li>
+  </ol>
+  <div class="row"><button id="settings" class="primary" type="button">Chrome 설정 열기</button><button class="recheck" type="button">다시 확인</button></div>
+</section>
+
+<section id="system" class="bad" hidden>
+  <h2>컴퓨터 설정에서 Chrome 의 마이크가 꺼져 있습니다</h2>
+  Chrome 은 허용했지만 운영체제가 Chrome 의 마이크를 막고 있습니다.
+  <ol>
+    <li><b>맥</b>: 시스템 설정 → 개인정보 보호 및 보안 → <b>마이크</b> → <b>Google Chrome</b> 을 켭니다. 켠 뒤 Chrome 을 다시 시작하라고 하면 다시 시작합니다.</li>
+    <li><b>윈도우</b>: 설정 → 개인 정보 및 보안 → <b>마이크</b> → ‘마이크 액세스’와 ‘데스크톱 앱이 마이크에 액세스하도록 허용’을 켭니다.</li>
+  </ol>
+  <div class="row"><button class="recheck primary" type="button">다시 확인</button></div>
+</section>
+
+<section id="nodevice" class="bad" hidden>
+  <h2>마이크를 찾지 못했습니다</h2>
+  마이크(이어폰 마이크, USB 마이크 포함)를 연결한 뒤 <b>다시 확인</b>을 눌러 주세요.
+  <div class="row"><button class="recheck primary" type="button">다시 확인</button></div>
+</section>
+
+<section id="busy" class="bad" hidden>
+  <h2>다른 프로그램이 마이크를 쓰고 있습니다</h2>
+  줌 · 팀즈 같은 프로그램이 마이크를 잡고 있으면 열 수 없습니다. 그 프로그램을 닫고 <b>다시 확인</b>을 눌러 주세요.
+  <div class="row"><button class="recheck primary" type="button">다시 확인</button></div>
+</section>
+
+<section id="other" class="bad" hidden>
+  <h2>마이크를 열지 못했습니다</h2>
+  잠시 뒤 <b>다시 확인</b>을 눌러 주세요. 계속되면 Chrome 을 다시 시작해 보세요.
+  <div class="why" id="why"></div>
+  <div class="row"><button class="recheck primary" type="button">다시 확인</button></div>
+</section>
+
+<p class="note">마이크 소리는 이 컴퓨터 안에서만 쓰이고 어디로도 보내지 않습니다. 이 창은 허용을 확인하자마자 마이크를 끕니다.</p>
+<script src="mic.js"></script></body></html>

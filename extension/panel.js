@@ -1602,12 +1602,56 @@ event('pick-go','click',async()=>{
 });
 event('pick-reset','click',()=>{picked=[];$('pick-done').textContent='';$('pick-number').textContent='?';});
 
+// ── 마이크 권한 ─────────────────────────────────────────────────────────
+// 사이드바는 Chrome 의 권한 묻는 창을 띄우지 못한다. 아직 묻지 않은 상태면 getUserMedia 가 곧바로
+// 'Permission dismissed' 로 끝나고(Chrome 159 실측: 0~13ms, 묻는 창 없음) 예전 안내는 사이드바에 없는
+// ‘주소창 자물쇠’ 를 가리켰다(사용자 보고: 녹음기 · 소음 측정기가 안 됨, 웹캠은 별도 창이라 됨).
+// 묻는 일은 작은 창(mic.html)이 맡는다. 거기서 한 번 허용하면 같은 확장인 사이드바도 쓴다.
+let micAsked='',micOpened=0;              // 허용 창을 연 곳('noise' · 'rec')과 새로 연 횟수
+// 이미 열려 있으면 앞으로 부르고 'focused', 새로 열면 'opened'.
+async function micAsk(from){
+  micAsked=from;
+  const url=chrome.runtime.getURL('mic.html');
+  try{
+    const [open]=await chrome.runtime.getContexts({contextTypes:['TAB'],documentUrls:[url]});
+    if(open&&open.windowId>=0){await chrome.windows.update(open.windowId,{focused:true});return 'focused';}
+  }catch{}
+  micOpened++;
+  await chrome.windows.create({url,type:'popup',width:480,height:600,focused:true}).catch(()=>{});
+  return 'opened';
+}
+// 마이크를 못 열었을 때 할 말. 권한 문제면 허용 창을 열어 주고, 아니면 까닭을 그대로 알린다.
+async function micHelp(error,from){
+  const name=error?.name||'';
+  if(name==='NotFoundError'||name==='OverconstrainedError')return '마이크를 찾지 못했습니다. 마이크를 연결한 뒤 다시 눌러 주세요.';
+  if(name==='NotReadableError'||name==='AbortError')return '다른 프로그램(줌 · 팀즈 등)이 마이크를 쓰고 있습니다. 그 프로그램을 닫고 다시 눌러 주세요.';
+  if(name!=='NotAllowedError')return '마이크를 열지 못했습니다. '+(error?.message||'');
+  const how=await micAsk(from);
+  let state='prompt';try{state=(await navigator.permissions.query({name:'microphone'})).state;}catch{}
+  if(/system/i.test(String(error?.message||''))||state==='granted')return '컴퓨터 설정에서 Chrome 의 마이크가 꺼져 있습니다. 열린 ‘마이크 허용’ 창의 안내를 따라 주세요.';
+  if(state==='denied')return '마이크가 차단되어 있습니다. 열린 ‘마이크 허용’ 창에서 ‘Chrome 설정 열기’를 눌러 허용으로 바꿔 주세요.';
+  // 허용 창을 마치고(창이 닫힌 뒤) 또 여기로 왔다면 ‘이번에만’ 허용이었을 가능성이 크다(그 창에만 적용되고 사이드바에는 남지 않는다).
+  if(how==='opened'&&micOpened>1)return '사이드바에는 아직 허용되지 않았습니다. 열린 ‘마이크 허용’ 창에서 ‘이번에만’이 아니라 계속 허용하는 쪽을 골라 주세요.';
+  return '마이크 허용이 필요합니다. 열린 ‘마이크 허용’ 창에서 Chrome 이 묻는 창의 ‘허용’을 누른 뒤 다시 눌러 주세요.';
+}
+// 허용되면(이 창에서든 Chrome 설정에서든) 알려 준다. 마이크 목록 이름도 그때부터 보인다.
+// 녹음기는 마이크를 못 열면 🎙 체크를 끈다 — 허용되면 다시 켜 둔다(녹음 단추만 다시 누르면 되게).
+navigator.permissions?.query({name:'microphone'}).then(status=>status.addEventListener('change',()=>{
+  if(status.state!=='granted'||!micAsked)return;
+  const from=micAsked;micAsked='';
+  if(from==='rec'){
+    if(!recRunning)$('rec-mic').checked=true;
+    recWarn('');notice('마이크를 쓸 수 있게 되었습니다. 녹음 단추를 다시 눌러 주세요.');
+  } else notice('마이크를 쓸 수 있게 되었습니다. 측정 시작을 다시 눌러 주세요.');
+  recListMics().catch(()=>{});
+})).catch(()=>{});
+
 // ── 소음 측정기 ─────────────────────────────────────────────────────────
 let micStream=null,micTick=null;
 event('noise-go','click',async()=>{
   if(micStream)return;
   try{micStream=await navigator.mediaDevices.getUserMedia({audio:true});}
-  catch{notice('마이크를 쓸 수 없습니다. 브라우저 권한을 확인해 주세요.');return;}
+  catch(error){notice(await micHelp(error,'noise'));return;}
   const context=new AudioContext();
   const analyser=context.createAnalyser();analyser.fftSize=1024;
   context.createMediaStreamSource(micStream).connect(analyser);
@@ -1745,7 +1789,7 @@ async function recOpenMic(){
   let got=null;
   try{ got=await navigator.mediaDevices.getUserMedia({audio:wanted?{...shape,deviceId:{exact:wanted}}:shape}); }
   catch(error){
-    if(!wanted)throw error;
+    if(!wanted||error?.name==='NotAllowedError')throw error;
     recWarn('고른 마이크를 열지 못해 기본 마이크로 켰습니다.');
     got=await navigator.mediaDevices.getUserMedia({audio:shape});
   }
@@ -1784,8 +1828,8 @@ for(const key of Object.keys(recSources)){
     try{ key==='mic' ? await recOpenMic() : await recOpenSystem(); }
     catch(error){
       $(source.use).checked=false;
-      recWarn(error?.message&&!/Permission denied|NotAllowed/i.test(error.message)?error.message
-        :(key==='mic'?'마이크를 열지 못했습니다. 주소창 왼쪽 자물쇠에서 권한을 확인해 주세요.':'화면·소리 공유가 취소되었습니다.'));
+      recWarn(key==='mic'?await micHelp(error,'rec')
+        :error?.message&&!/Permission denied|NotAllowed/i.test(error.message)?error.message:'화면·소리 공유가 취소되었습니다.');
     }
   });
   event(source.vol,'input',()=>{
@@ -1812,12 +1856,12 @@ async function recBegin(){
       key==='mic' ? await recOpenMic() : await recOpenSystem();
     }catch(error){
       $(recSources[key].use).checked=false;
-      recWarn(error?.message&&!/Permission denied|NotAllowed/i.test(error.message)?error.message
-        :(key==='mic'?'마이크를 열지 못했습니다. 주소창 왼쪽 자물쇠에서 권한을 확인해 주세요.':'화면·소리 공유가 취소되었습니다.'));
+      recWarn(key==='mic'?await micHelp(error,'rec')
+        :error?.message&&!/Permission denied|NotAllowed/i.test(error.message)?error.message:'화면·소리 공유가 취소되었습니다.');
     }
   }
   const live=Object.keys(recSources).filter(key=>recSources[key].stream);
-  if(!live.length){recSay('꺼짐');recWarn('녹음할 소리를 먼저 켜 주세요. 마이크나 시스템 소리 중 하나는 있어야 합니다.');return;}
+  if(!live.length){recSay('꺼짐');if($('rec-warn').hidden)recWarn('녹음할 소리를 먼저 켜 주세요. 마이크나 시스템 소리 중 하나는 있어야 합니다.');return;}
   const type=recType(),together=document.querySelector('input[name=rec-mix]:checked').value==='together';
   recMixParts=[];for(const key of live)recSources[key].parts=[];
   const ctx=recContext();

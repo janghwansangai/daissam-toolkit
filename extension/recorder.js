@@ -134,6 +134,12 @@
       try{ key==='mic' ? await openMic() : await openSystem(); }
       catch(error){
         $(source.use).checked=false;
+        // 이 창은 Chrome 이 직접 묻는다. 그래도 막혔으면(차단 · 묻는 창 닫음 · 운영체제) 무엇을 할지 알려 주는 창을 연다.
+        if(key==='mic'&&error?.name==='NotAllowedError'){
+          chrome.windows.create({url:chrome.runtime.getURL('mic.html'),type:'popup',width:480,height:600,focused:true}).catch(()=>{});
+          warn('마이크가 허용되지 않았습니다. 열린 ‘마이크 허용’ 창의 안내를 따라 주세요.');
+          return;
+        }
         warn(error&&error.message&&!/Permission denied|NotAllowed/i.test(error.message)
           ? error.message
           : (key==='mic'?'마이크를 열지 못했습니다. 브라우저 권한을 확인해 주세요.':'화면·소리 공유가 취소되었습니다.'));
