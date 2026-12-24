@@ -1,6 +1,7 @@
 // 캡처 편집기. 그림 한 장(base) 위에 그린 것(objects)을 얹어 두고, 내보낼 때만 합친다.
 // 그래서 마치기 전까지 무엇이든 고르고·옮기고·지우고·되돌릴 수 있다.
 import {getShot, sendShot, readText, stamp} from './lib/shots.js';
+import {paintHand, handBox, handScale} from './lib/hand.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
@@ -9,6 +10,8 @@ let objects = [];            // 그린 것들
 let tool = 'arrow', ink = '#e5484d', size = 4;
 let view = 1;                // 화면에 보이는 배율
 let selected = -1, drag = null, cropRect = null, editing = null;
+let aimed = -1;              // 지우개를 댄 그린 것(지워질 것을 미리 보여 준다)
+let source = null;           // 도장이 복사해 올 곳: {base, x, y} 한 점이거나 {base, x, y, tile} 네모
 let history = [], future = [];
 let title = '';
 const FACE = "-apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Pretendard Variable','Segoe UI',sans-serif";
@@ -18,11 +21,13 @@ function toast(text, long = false) {
   const box = $('toast'); box.textContent = text; box.hidden = false;
   clearTimeout(toast.timer); toast.timer = setTimeout(() => { box.hidden = true; }, long ? 6000 : 2600);
 }
-const clone = list => list.map(o => ({...o, points: o.points ? o.points.map(p => ({...p})) : undefined}));
+// 옮기기 · 자르기는 좌표를 그 자리에서 고친다. from · to 까지 따로 떠 두지 않으면 되돌리기 기록도 함께 움직인다.
+const clone = list => list.map(o => ({...o, ...(o.points ? {points: o.points.map(p => ({...p}))} : {}), ...(o.from ? {from: {...o.from}, to: {...o.to}} : {})}));
 function remember() { history.push({base, objects: clone(objects)}); if (history.length > 60) history.shift(); future = []; showHistory(); }
 function showHistory() { $('undo').disabled = !history.length; $('redo').disabled = !future.length; }
-function undo() { if (!history.length) return; closeWriter(true); future.push({base, objects: clone(objects)}); ({base, objects} = history.pop()); selected = -1; setBase(base, false); showHistory(); }
-function redo() { if (!future.length) return; closeWriter(true); history.push({base, objects: clone(objects)}); ({base, objects} = future.pop()); selected = -1; setBase(base, false); showHistory(); }
+// 끄는 도중에 눌러도 하던 것을 먼저 매듭짓는다. 반쯤 그린 것이 기록에 남지 않게.
+function undo() { release(); if (!history.length) return; closeWriter(true); future.push({base, objects: clone(objects)}); ({base, objects} = history.pop()); selected = -1; setBase(base, false); showHistory(); }
+function redo() { release(); if (!future.length) return; closeWriter(true); history.push({base, objects: clone(objects)}); ({base, objects} = future.pop()); selected = -1; setBase(base, false); showHistory(); }
 
 // ── 그리기 ──
 const norm = (a, b) => ({x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y)});
@@ -36,6 +41,15 @@ function textBox(o, context = ctx) {
   const width = Math.max(...lines.map(line => context.measureText(line || ' ').width));
   const pad = o.bg ? o.size * .28 : 0;
   return {x: o.x - pad, y: o.y - pad, w: width + pad * 2, h: lines.length * o.size * 1.25 + pad * 2, lines, pad};
+}
+// 손으로 그은 획의 길. 점 사이를 곡선으로 잇는다.
+function trace(c, points) {
+  c.beginPath(); c.moveTo(points[0].x, points[0].y);
+  for (let i = 1; i < points.length - 1; i++) {
+    const mid = {x: (points[i].x + points[i + 1].x) / 2, y: (points[i].y + points[i + 1].y) / 2};
+    c.quadraticCurveTo(points[i].x, points[i].y, mid.x, mid.y);
+  }
+  const last = points[points.length - 1]; c.lineTo(last.x + .01, last.y);   // 콕 찍은 점도 둥글게 남는다
 }
 function draw(c, o) {
   c.save();
@@ -54,19 +68,23 @@ function draw(c, o) {
   }
   else if (o.type === 'pen' || o.type === 'mark') {
     if (o.type === 'mark') { c.globalAlpha = .38; c.lineWidth = o.size * 5; c.lineCap = 'butt'; }
-    c.beginPath(); c.moveTo(o.points[0].x, o.points[0].y);
-    for (let i = 1; i < o.points.length - 1; i++) {
-      const mid = {x: (o.points[i].x + o.points[i + 1].x) / 2, y: (o.points[i].y + o.points[i + 1].y) / 2};
-      c.quadraticCurveTo(o.points[i].x, o.points[i].y, mid.x, mid.y);
-    }
-    const last = o.points[o.points.length - 1]; c.lineTo(last.x, last.y); c.stroke();
+    trace(c, o.points); c.stroke();
   }
+  else if (o.type === 'wipe') { c.strokeStyle = '#fff'; trace(c, o.points); c.stroke(); }
+  // 문지르는 동안의 도장: 복사할 곳을 그만큼 밀어 붓으로 삼는다. 손을 떼면 그림 조각(patch)이 된다.
+  else if (o.type === 'clone') {
+    if (!o.brush) { o.brush = c.createPattern(o.flat, 'no-repeat'); o.brush.setTransform(new DOMMatrix([1, 0, 0, 1, -o.dx, -o.dy])); }
+    c.strokeStyle = o.brush; trace(c, o.points); c.stroke();
+  }
+  else if (o.type === 'patch') c.drawImage(o.tile, o.x, o.y, o.w, o.h);
+  else if (o.type === 'tap') paintHand(c, o.x, o.y, o.k, o.ink, o.n, contrast(o.ink), FACE);
   else if (o.type === 'blur') {
-    // 모자이크: 밑그림에서 그 자리를 작게 줄였다가 부드럽게 하지 않고 다시 키운다.
+    // 모자이크: 그 자리를 작게 줄였다가 부드럽게 하지 않고 다시 키운다. 밑그림이 아니라 지금까지 그려진 모습에서
+    // 뜬다 — 밑그림에서 뜨면 지우개로 지운 글자가 모자이크로 되살아난다.
     const r = norm(o.from, o.to); if (r.w >= 2 && r.h >= 2) {
       const block = Math.max(6, Math.round(Math.min(r.w, r.h) / 10));
       const tiny = new OffscreenCanvas(Math.max(1, Math.round(r.w / block)), Math.max(1, Math.round(r.h / block)));
-      tiny.getContext('2d').drawImage(base, r.x, r.y, r.w, r.h, 0, 0, tiny.width, tiny.height);
+      tiny.getContext('2d').drawImage(c.canvas, r.x, r.y, r.w, r.h, 0, 0, tiny.width, tiny.height);
       c.imageSmoothingEnabled = false; c.drawImage(tiny, 0, 0, tiny.width, tiny.height, r.x, r.y, r.w, r.h);
     }
   }
@@ -85,11 +103,13 @@ function draw(c, o) {
   c.restore();
 }
 function bounds(o) {
-  if (o.type === 'pen' || o.type === 'mark') {
-    const xs = o.points.map(p => p.x), ys = o.points.map(p => p.y), pad = o.type === 'mark' ? o.size * 2.5 : o.size;
+  if (o.points) {
+    const xs = o.points.map(p => p.x), ys = o.points.map(p => p.y), pad = o.type === 'mark' ? o.size * 2.5 : o.type === 'pen' ? o.size : o.size / 2 + 1;
     return {x: Math.min(...xs) - pad, y: Math.min(...ys) - pad, w: Math.max(...xs) - Math.min(...xs) + pad * 2, h: Math.max(...ys) - Math.min(...ys) + pad * 2};
   }
   if (o.type === 'text') { const b = textBox(o); return {x: b.x, y: b.y, w: b.w, h: b.h}; }
+  if (o.type === 'patch') return {x: o.x, y: o.y, w: o.w, h: o.h};
+  if (o.type === 'tap') return handBox(o.x, o.y, o.k, !!o.n);
   if (o.type === 'step') return {x: o.x - o.r, y: o.y - o.r, w: o.r * 2, h: o.r * 2};
   const r = norm(o.from, o.to), pad = Math.max(6, o.size);
   return {x: r.x - pad, y: r.y - pad, w: r.w + pad * 2, h: r.h + pad * 2};
@@ -108,6 +128,11 @@ function paint() {
     if (twoPoint(o)) { ctx.fillStyle = '#fff'; const s = 9 / view; ctx.fillRect(o.to.x - s / 2, o.to.y - s / 2, s, s); ctx.strokeRect(o.to.x - s / 2, o.to.y - s / 2, s, s); }
     ctx.restore();
   }
+  if (tool === 'erase' && objects[aimed]) {
+    const b = bounds(objects[aimed]);
+    ctx.save(); ctx.strokeStyle = '#e5484d'; ctx.lineWidth = line; ctx.setLineDash([6 / view, 4 / view]); ctx.strokeRect(b.x, b.y, b.w, b.h); ctx.restore();
+  }
+  if (tool === 'stamp') paintSource(line);
   if (cropRect) {
     const r = norm(cropRect.from, cropRect.to);
     ctx.save(); ctx.fillStyle = 'rgba(10,25,20,.5)';
@@ -129,6 +154,7 @@ const asJPG = () => flatten(true).convertToBlob({type: 'image/jpeg', quality: op
 function setBase(next, fit = true) {
   base = next; canvas.width = base.width; canvas.height = base.height;
   $('empty').hidden = true; $('paper').hidden = false;
+  aimed = -1; showBrush(null); showSource();
   if (fit) fitView(); else applyView();
   $('info').textContent = `${base.width} × ${base.height}px${title ? ' · ' + title : ''}`;
   paint();
@@ -139,7 +165,7 @@ async function loadBlob(blob) {
   const picture = await createImageBitmap(blob);
   const made = document.createElement('canvas'); made.width = picture.width; made.height = picture.height;
   made.getContext('2d').drawImage(picture, 0, 0);
-  history = []; future = []; objects = []; selected = -1; showHistory();
+  history = []; future = []; objects = []; selected = -1; drag = null; cancelCrop(); showHistory();
   setBase(made);
 }
 function point(e) {
@@ -149,9 +175,10 @@ function point(e) {
 
 // ── 도구 고르기 ──
 function pickTool(name) {
-  closeWriter(true);
+  release(); closeWriter(true);
   tool = name; if (name !== 'crop') cancelCrop();
   if (name !== 'select') selected = -1;
+  aimed = -1; showBrush(null); showSource();
   for (const b of document.querySelectorAll('[data-tool]')) b.classList.toggle('on', b.dataset.tool === name);
   $('text-opts').hidden = name !== 'text';
   canvas.style.cursor = name === 'select' ? 'default' : name === 'text' ? 'text' : 'crosshair';
@@ -162,13 +189,13 @@ function pickInk(value) {
   for (const b of document.querySelectorAll('[data-ink]')) b.classList.toggle('on', b.dataset.ink === value);
   document.querySelector('.own').classList.toggle('on', ![...document.querySelectorAll('[data-ink]')].some(b => b.dataset.ink === value));
   // 고른 것이 있으면 그 색을 바꾼다.
-  if (selected >= 0 && objects[selected] && objects[selected].type !== 'blur') { remember(); objects[selected].ink = value; paint(); }
+  if (selected >= 0 && objects[selected] && !['blur', 'patch'].includes(objects[selected].type)) { remember(); objects[selected].ink = value; paint(); }
   if (editing) $('writer').style.color = value;
 }
 function pickSize(value) {
   size = value;
   for (const b of document.querySelectorAll('[data-size]')) b.classList.toggle('on', Number(b.dataset.size) === value);
-  if (selected >= 0 && objects[selected] && !['text', 'blur'].includes(objects[selected].type)) { remember(); objects[selected].size = value; if (objects[selected].type === 'step') objects[selected].r = 13 + value * 1.6; paint(); }
+  if (selected >= 0 && objects[selected] && !['text', 'blur', 'patch'].includes(objects[selected].type)) { remember(); const o = objects[selected]; o.size = value; if (o.type === 'step') o.r = 13 + value * 1.6; if (o.type === 'tap') o.k = handScale(value); paint(); }
 }
 for (const b of document.querySelectorAll('[data-tool]')) b.addEventListener('click', () => pickTool(b.dataset.tool));
 for (const b of document.querySelectorAll('[data-ink]')) { b.style.background = b.dataset.ink; b.addEventListener('click', () => pickInk(b.dataset.ink)); }
@@ -177,9 +204,99 @@ $('own-ink').addEventListener('input', e => pickInk(e.target.value));
 
 // ── 마우스 ──
 function hit(p) {
-  for (let i = objects.length - 1; i >= 0; i--) { const b = bounds(objects[i]); if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) return i; }
+  for (let i = objects.length - 1; i >= 0; i--) { if (objects[i].type === 'wipe') continue; const b = bounds(objects[i]); if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) return i; }
   return -1;
 }
+// 번호는 놓은 차례다. 가운데 것을 지우면 뒤의 번호가 당겨진다.
+function renumber() { for (const type of ['step', 'tap']) { let n = 0; for (const o of objects) if (o.type === type && o.n) o.n = ++n; } }
+
+// ── 지우개: 그린 것에 대면 그것만 없애고(그 아래 그림은 그대로), 그림에 문지르면 하얗게 지운다 ──
+// 지우개 · 도장 붓의 굵기. 화면에서 늘 같은 크기로 보이게 배율로 나눈다.
+const brushSize = () => size * 6 / view;
+function reach(p, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y, long = dx * dx + dy * dy, t = long ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / long)) : 0;
+  return Math.hypot(p.x - a.x - dx * t, p.y - a.y - dy * t);
+}
+// 네모와 원은 속이 비었다. 선에 닿아야 닿은 것이다.
+function touches(o, p, near) {
+  const w = (o.type === 'mark' ? o.size * 5 : o.size || 0) / 2 + near;
+  if (o.points) return o.points.some((q, i) => reach(p, o.points[Math.max(0, i - 1)], q) <= w);
+  if (o.type === 'line' || o.type === 'arrow') return reach(p, o.from, o.to) <= w || (o.type === 'arrow' && Math.hypot(p.x - o.to.x, p.y - o.to.y) <= Math.max(14, o.size * 4.2) * .6 + near);
+  if (o.type === 'rect' || o.type === 'ellipse') {
+    const r = norm(o.from, o.to), cx = r.x + r.w / 2, cy = r.y + r.h / 2, inside = by => {
+      const a = r.w / 2 + by, b = r.h / 2 + by; if (a <= 0 || b <= 0) return false;
+      const x = Math.abs(p.x - cx) / a, y = Math.abs(p.y - cy) / b; return o.type === 'rect' ? x <= 1 && y <= 1 : x * x + y * y <= 1;
+    };
+    return inside(w) && !inside(-w);
+  }
+  // 문질러 찍은 도장은 지나간 자리만 친다. 빈 모서리를 건드렸다고 지워지면 안 된다.
+  if (o.trail) { const kx = o.tile.width / o.w, ky = o.tile.height / o.h; return touches({points: o.trail, size: o.thick}, {x: (p.x - o.x) * kx, y: (p.y - o.y) * ky}, near * kx); }
+  const b = bounds(o); return p.x >= b.x - near && p.x <= b.x + b.w + near && p.y >= b.y - near && p.y <= b.y + b.h + near;
+}
+function under(p) {
+  for (let i = objects.length - 1; i >= 0; i--) {
+    const wiped = objects[i].type === 'wipe';
+    if (touches(objects[i], p, wiped ? 0 : 4 / view)) return wiped ? -1 : i;   // 이미 하얗게 지운 자리 밑은 보이지 않는다
+  }
+  return -1;
+}
+function rub(p) { const i = under(p); if (i < 0) return false; objects.splice(i, 1); renumber(); return true; }
+
+// ── 도장: 한 점을 누르면 거기서부터 문질러 복사하고, 네모로 끌면 그 네모를 통째로 찍는다 ──
+function currentSource() { if (source && source.base !== base) source = null; return source; }   // 자르기 · 크기 바꾸기로 그림이 바뀌면 다시 고른다
+function takeSource(from, to) {
+  const r = norm(from, to), x = Math.max(0, Math.round(r.x)), y = Math.max(0, Math.round(r.y));
+  const w = Math.min(base.width, Math.round(r.x + r.w)) - x, h = Math.min(base.height, Math.round(r.y + r.h)) - y;
+  if (Math.hypot(to.x - from.x, to.y - from.y) * view < 5) source = {base, x: from.x, y: from.y};
+  else if (w < 2 || h < 2) return;
+  else {
+    const tile = document.createElement('canvas'); tile.width = w; tile.height = h;
+    tile.getContext('2d').drawImage(flatten(), x, y, w, h, 0, 0, w, h);
+    source = {base, x, y, tile};
+  }
+  showSource();
+}
+function showSource() {
+  const on = tool === 'stamp', now = currentSource();
+  $('stamp-opts').hidden = !on; $('stamp-again').hidden = !now;
+  $('stamp-say').textContent = !now ? '① 복사할 곳을 누르거나 네모로 끌어 고르세요' : now.tile ? '② 붙일 곳을 누르세요. 여러 번 찍을 수 있습니다' : '② 붙일 곳을 누르거나 문지르세요';
+}
+function paintSource(line) {
+  const now = currentSource(), pick = drag?.kind === 'sample' ? norm(drag.from, drag.to) : now?.tile ? {x: now.x, y: now.y, w: now.tile.width, h: now.tile.height} : null;
+  const live = drag?.kind === 'draw' ? objects[objects.length - 1] : null, last = live?.points?.[live.points.length - 1];
+  const mark = pick || !now ? null : live?.type === 'clone' ? {x: last.x + live.dx, y: last.y + live.dy} : now;
+  if (!pick && !mark) return;
+  ctx.save(); ctx.lineWidth = line * 1.3;
+  for (const [ink, shift] of [['#fff', line], ['#173b36', 0]]) {      // 어떤 그림 위에서도 보이게 두 겹으로
+    ctx.strokeStyle = ink; ctx.beginPath();
+    if (pick) { ctx.setLineDash([6 / view, 4 / view]); ctx.rect(pick.x + shift, pick.y + shift, pick.w, pick.h); }
+    else { const s = 9 / view; ctx.moveTo(mark.x - s, mark.y + shift); ctx.lineTo(mark.x + s, mark.y + shift); ctx.moveTo(mark.x + shift, mark.y - s); ctx.lineTo(mark.x + shift, mark.y + s); }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+$('stamp-again').addEventListener('click', () => { source = null; showBrush(null); showSource(); paint(); });
+// 문지른 도장을 그림 조각으로 굳힌다. 나중에 그 아래 것을 옮기거나 지워도 찍은 모습은 그대로다.
+function bake(o) {
+  const b = bounds(o), x = Math.max(0, Math.floor(b.x)), y = Math.max(0, Math.floor(b.y));
+  const w = Math.min(base.width, Math.ceil(b.x + b.w)) - x, h = Math.min(base.height, Math.ceil(b.y + b.h)) - y;
+  if (w < 1 || h < 1) return null;
+  const tile = document.createElement('canvas'); tile.width = w; tile.height = h;
+  const t = tile.getContext('2d'); t.translate(-x, -y); o.brush = null; draw(t, o);
+  return {type: 'patch', x, y, w, h, tile, thick: o.size, trail: o.points.map(q => ({x: q.x - x, y: q.y - y}))};
+}
+// 붓 크기(지우개 · 도장)나 찍힐 그림을 마우스 자리에 보여 준다.
+function showBrush(p) {
+  const box = $('brush'), now = tool === 'stamp' ? currentSource() : null;
+  const on = p && !(drag && drag.kind === 'sample') && (tool === 'erase' ? aimed < 0 : !!now);
+  box.hidden = !on; if (!on) return;
+  const tile = now?.tile, w = tile ? tile.width * view : brushSize() * view, h = tile ? tile.height * view : w;
+  if (box.firstChild !== (tile || null)) box.replaceChildren(...(tile ? [tile] : []));
+  box.classList.toggle('tile', !!tile);
+  Object.assign(box.style, {left: p.x * view + 'px', top: p.y * view + 'px', width: w + 'px', height: h + 'px'});
+}
+canvas.addEventListener('pointerleave', () => { if (!drag) { if (aimed >= 0) { aimed = -1; paint(); } showBrush(null); } });
+
 canvas.addEventListener('pointerdown', e => {
   if (!base || e.button !== 0) return;
   const p = point(e);
@@ -198,20 +315,51 @@ canvas.addEventListener('pointerdown', e => {
   if (tool === 'text') { setTimeout(() => openWriter(p), 0); return; }
   if (tool === 'step') {
     remember();
-    const n = objects.filter(o => o.type === 'step').length + 1;
-    objects.push({type: 'step', x: p.x, y: p.y, n, r: 13 + size * 1.6, ink, size});
+    objects.push({type: 'step', x: p.x, y: p.y, n: 1, r: 13 + size * 1.6, ink, size}); renumber();
+    paint(); return;
+  }
+  // 마우스 누르기 손. 번호는 놓은 차례대로 저절로 붙는다. 누른 채 끌면 자리를 다듬을 수 있다.
+  if (tool === 'tap' || tool === 'tapn') {
+    remember();
+    objects.push({type: 'tap', x: p.x, y: p.y, k: handScale(size), ink, size, ...(tool === 'tapn' ? {n: 1} : {})}); renumber();
+    drag = {kind: 'place'}; paint(); return;
+  }
+  if (tool === 'erase') {
+    remember();
+    if (rub(p)) { aimed = -1; drag = {kind: 'rub', last: p}; }
+    else { objects.push({type: 'wipe', size: brushSize(), points: [p, {...p}]}); drag = {kind: 'draw'}; }
+    paint(); return;
+  }
+  if (tool === 'stamp') {
+    if (e.altKey || !currentSource()) { drag = {kind: 'sample', from: p, to: p}; showBrush(null); paint(); return; }
+    remember();
+    if (source.tile) { const {width: w, height: h} = source.tile; objects.push({type: 'patch', tile: source.tile, w, h, x: Math.round(p.x - w / 2), y: Math.round(p.y - h / 2)}); drag = {kind: 'place'}; }
+    else { objects.push({type: 'clone', size: brushSize(), points: [p, {...p}], dx: Math.round(source.x - p.x), dy: Math.round(source.y - p.y), flat: flatten()}); drag = {kind: 'draw'}; }
     paint(); return;
   }
   remember();
-  const shape = {type: tool, ink, size, from: p, to: p};
-  if (tool === 'pen' || tool === 'mark') { delete shape.from; delete shape.to; shape.points = [p, p]; }
+  const shape = {type: tool, ink, size, from: p, to: {...p}};
+  if (tool === 'pen' || tool === 'mark') { delete shape.from; delete shape.to; shape.points = [p, {...p}]; }
   objects.push(shape); drag = {kind: 'draw'};
 });
 // 글자 도구에서는 누를 때의 초점 이동을 막는다. 열어 둔 글상자가 초점을 잃으면 닫힌다.
 canvas.addEventListener('mousedown', e => { if (tool === 'text' || editing) e.preventDefault(); });
 canvas.addEventListener('pointermove', e => {
-  if (!drag) return;
+  if (!base) return;
   const p = point(e);
+  if (tool === 'erase' || tool === 'stamp') {
+    if (tool === 'erase' && !drag) { const now = under(p); if (now !== aimed) { aimed = now; paint(); } }
+    showBrush(p);
+  }
+  if (!drag) return;
+  if (drag.kind === 'sample') { drag.to = p; paint(); return; }
+  if (drag.kind === 'place') { const o = objects[objects.length - 1]; o.x = o.w ? Math.round(p.x - o.w / 2) : p.x; o.y = o.h ? Math.round(p.y - o.h / 2) : p.y; paint(); return; }
+  if (drag.kind === 'rub') {
+    // 빨리 문질러도 사이에 있는 것을 건너뛰지 않는다.
+    const from = drag.last, steps = Math.max(1, Math.ceil(Math.hypot(p.x - from.x, p.y - from.y) * view / 4)); drag.last = p;
+    for (let i = 1; i <= steps; i++) while (rub({x: from.x + (p.x - from.x) * i / steps, y: from.y + (p.y - from.y) * i / steps}));
+    paint(); return;
+  }
   if (drag.kind === 'crop') { cropRect.to = {x: Math.max(0, Math.min(base.width, p.x)), y: Math.max(0, Math.min(base.height, p.y))}; paint(); return; }
   if (drag.kind === 'move') {
     const o = objects[selected], dx = p.x - drag.last.x, dy = p.y - drag.last.y; drag.last = p;
@@ -234,19 +382,24 @@ canvas.addEventListener('pointermove', e => {
   }
   paint();
 });
-canvas.addEventListener('pointerup', () => {
+function release() {
   if (!drag) return;
-  const kind = drag.kind; drag = null;
+  const done = drag, kind = drag.kind; drag = null;
+  if (kind === 'sample') { takeSource(done.from, done.to); paint(); return; }
   if (kind === 'crop') { const r = norm(cropRect.from, cropRect.to); if (r.w < 4 || r.h < 4) { cancelCrop(); return; } showCropBar(); return; }
   if (kind === 'draw') {
     const o = objects[objects.length - 1];
+    if (o.type === 'clone') { const made = bake(o); objects.pop(); if (made) objects.push(made); else { history.pop(); showHistory(); } }
+    if (o.type === 'clone' || o.type === 'wipe') { paint(); return; }          // 콕 찍은 것도 지운 것 · 찍은 것이다
     // 그냥 누르기만 한 도형은 남기지 않는다(되돌리기 기록도 함께 걷는다).
     const tiny = o.points ? o.points.length < 3 && Math.hypot(o.points[0].x - o.points[1].x, o.points[0].y - o.points[1].y) < 2
                           : Math.hypot(o.to.x - o.from.x, o.to.y - o.from.y) < 3;
     if (tiny) { objects.pop(); history.pop(); showHistory(); }
   }
   paint();
-});
+}
+canvas.addEventListener('pointerup', release);
+canvas.addEventListener('pointercancel', release);
 canvas.addEventListener('dblclick', e => {
   if (tool !== 'select') return;
   const i = hit(point(e));
@@ -315,7 +468,7 @@ $('resize-box').addEventListener('close', () => {
   for (const o of objects) {
     const move = q => { q.x *= sx; q.y *= sy; };
     if (o.points) o.points.forEach(move); else if (o.from) { move(o.from); move(o.to); } else move(o);
-    o.size *= k; if (o.r) o.r *= k;
+    if (o.size) o.size *= k; if (o.r) o.r *= k; if (o.k) o.k *= k; if (o.w) { o.w *= sx; o.h *= sy; }
   }
   setBase(made);
 });
@@ -399,7 +552,7 @@ $('redo').addEventListener('click', redo);
 $('fit').addEventListener('click', () => base && fitView());
 $('real').addEventListener('click', () => { if (base) { view = 1; applyView(); } });
 addEventListener('resize', () => { if (base && view < 1) fitView(); });
-const KEYS = {v: 'select', c: 'crop', r: 'rect', o: 'ellipse', a: 'arrow', l: 'line', p: 'pen', h: 'mark', t: 'text', b: 'blur', n: 'step'};
+const KEYS = {v: 'select', c: 'crop', r: 'rect', o: 'ellipse', a: 'arrow', l: 'line', p: 'pen', h: 'mark', t: 'text', b: 'blur', n: 'step', m: 'tapn', k: 'tap', e: 'erase', s: 'stamp'};
 document.addEventListener('keydown', e => {
   if (editing || e.target.closest?.('input,select,textarea,dialog')) return;
   const mod = e.metaKey || e.ctrlKey, key = e.key.toLowerCase();
@@ -408,9 +561,9 @@ document.addEventListener('keydown', e => {
   if (mod && key === 's') { e.preventDefault(); saveToFolder(); return; }
   if (mod && key === 'c' && base) { e.preventDefault(); copyOut(); return; }
   if (mod) return;
-  if ((e.key === 'Delete' || e.key === 'Backspace') && selected >= 0) { e.preventDefault(); remember(); objects.splice(selected, 1); selected = -1; paint(); return; }
+  if ((e.key === 'Delete' || e.key === 'Backspace') && selected >= 0) { e.preventDefault(); release(); remember(); objects.splice(selected, 1); renumber(); selected = -1; paint(); return; }
   if (e.key === 'Enter' && cropRect) { applyCrop(); return; }
-  if (e.key === 'Escape') { if (cropRect) cancelCrop(); else { selected = -1; paint(); } return; }
+  if (e.key === 'Escape') { if (cropRect) cancelCrop(); else { selected = -1; source = null; showBrush(null); showSource(); paint(); } return; }
   if (KEYS[key] && base) pickTool(KEYS[key]);
 });
 

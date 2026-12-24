@@ -513,3 +513,31 @@ test('사이드바 도크 안내는 짧고 한 줄로 보인다', () => {
   const css = readFileSync('extension/panel.css', 'utf8');
   assert.match(css, /\.dock-tip\{[^}]*white-space:nowrap[^}]*text-overflow:ellipsis/, '좁아도 줄을 바꾸지 않는다');
 });
+
+// ── 이미지 편집기의 마우스 누르기 · 지우개 · 도장(사용자 요청, 2026-12-24). 실제 동작은 tests/e2e/editor-tools.e2e.mjs 가 본다. ──
+test('편집기의 마우스 누르기 손은 발표 도우미 앱의 클릭 표시와 같은 그림이다', async () => {
+  const {HAND, FOLDS, RAYS, TIP, handBox, handScale} = await import('../extension/lib/hand.js');
+  const swift = readFileSync('presenter/macos/Presenter.swift', 'utf8');
+  const nums = text => (text.match(/-?\d+(?:\.\d+)?/g) || []).map(Number);
+  for (const [name, mine] of [['hand', HAND], ['folds', FOLDS], ['rays', RAYS]]) {
+    const sign = `static let ${name}:[[CGFloat]]=`, at = swift.indexOf(sign); assert.ok(at > 0, name);
+    assert.deepEqual(mine.flat(), nums(swift.slice(at + sign.length, swift.indexOf(']]', at + sign.length))), name);
+  }
+  assert.match(swift, new RegExp(`static let tip=NSPoint\\(x:${TIP[0]},y:${TIP[1]}\\)`));
+  assert.ok(handScale(2) < handScale(4) && handScale(4) < handScale(8));
+  const plain = handBox(100, 100, 1, false), numbered = handBox(100, 100, 1, true);
+  assert.ok(plain.x < 100 && plain.x + plain.w > 100 && plain.y < 100 && plain.y + plain.h > 100);
+  assert.ok(numbered.w > plain.w && numbered.h >= plain.h, '번호가 고르기 네모 밖으로 나가지 않는다');
+});
+test('편집기 도구마다 단추 · 단축키 · 이름이 있고 겹치지 않는다', () => {
+  const html = readFileSync('extension/capture.html', 'utf8'), js = readFileSync('extension/capture.js', 'utf8');
+  const tools = [...html.matchAll(/data-tool="(\w+)" title="([^"]+)"/g)];
+  const keys = Object.fromEntries([...js.match(/const KEYS = \{([^}]+)\}/)[1].matchAll(/(\w): '(\w+)'/g)].map(m => [m[2], m[1]]));
+  assert.equal(tools.length, 15); assert.equal(new Set(Object.values(keys)).size, tools.length);
+  for (const [, name, title] of tools) assert.ok(title.includes(`(${keys[name].toUpperCase()})`), name + ': ' + title);
+  assert.match(html, /data-tool="tapn"[^>]*aria-label="마우스 누르기, 번호 자동"[\s\S]*?>a<\/text>/);
+  // 되돌리기 기록은 두 점짜리 도형의 자리까지 따로 떠 둔다(옮긴 뒤 되돌려도 제자리로 오지 않던 오류).
+  assert.match(js, /from: \{\.\.\.o\.from\}, to: \{\.\.\.o\.to\}/);
+  // 모자이크는 밑그림이 아니라 지금 모습에서 뜬다. 지운 것이 되살아나면 안 된다.
+  assert.match(js, /tiny\.getContext\('2d'\)\.drawImage\(c\.canvas,/);
+});

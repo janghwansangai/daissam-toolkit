@@ -21,6 +21,10 @@
     <button data-tool="text" title="글자 (T)">T</button>
     <button data-tool="blur" title="흐리게 — 개인정보 가리기 (B)">▦</button>
     <button data-tool="step" title="번호 붙이기 (N)">①</button>
+    <button data-tool="tapn" title="마우스 누르기 + 번호 (M) · 누를 때마다 1, 2, 3… 차례로 들어갑니다" aria-label="마우스 누르기, 번호 자동"><svg class="hand" viewBox="0 -2 132 126" aria-hidden="true"><path d="M32 70V40C32 29 48 29 48 40V62C48 56 61 56 61 63V66C61 60 73 60 73 67V70C73 64 85 65 85 73V92C85 108 76 116 62 116H52C42 116 37 110 32 102L17 82C12 75 20 68 27 74L32 79Z"/><path d="M23 34H9M28 22 18 12M40 17V3M52 22 62 12M57 34H71"/><circle cx="91" cy="84" r="38"/><text x="91" y="104">a</text></svg></button>
+    <button data-tool="tap" title="마우스 누르기 (K) · 번호 없이 손만" aria-label="마우스 누르기, 번호 없음"><svg class="hand" viewBox="0 -2 94 126" aria-hidden="true"><path d="M32 70V40C32 29 48 29 48 40V62C48 56 61 56 61 63V66C61 60 73 60 73 67V70C73 64 85 65 85 73V92C85 108 76 116 62 116H52C42 116 37 110 32 102L17 82C12 75 20 68 27 74L32 79Z"/><path d="M23 34H9M28 22 18 12M40 17V3M52 22 62 12M57 34H71"/></svg></button>
+    <button data-tool="erase" title="지우개 (E) · 그린 것에 대면 그것만 지우고, 그림에 문지르면 하얗게 지웁니다" aria-label="지우개"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8.6 19.5-4.4-4.4a1.8 1.8 0 0 1 0-2.5l8.4-8.4a1.8 1.8 0 0 1 2.5 0l5 5a1.8 1.8 0 0 1 0 2.5l-7.8 7.8zM9 7.8l7.4 7.4M8.6 19.5H20"/></svg></button>
+    <button data-tool="stamp" title="도장 — 복사해 붙이기 (S) · 복사할 곳을 고른 뒤 붙일 곳을 누릅니다" aria-label="도장, 복사해 붙이기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 13.5c.6-2-1.3-3.6-1.3-5.7a3.8 3.8 0 0 1 7.6 0c0 2.1-1.9 3.7-1.3 5.7M5 13.5h14v4H5zM5.5 20.5h13"/></svg></button>
   </div>
   <div class="inks" id="inks" aria-label="색">
     <button data-ink="#e5484d" title="빨강"></button>
@@ -40,6 +44,7 @@
     <select id="text-size" aria-label="글자 크기"><option value="18">작게</option><option value="28" selected>보통</option><option value="44">크게</option><option value="68">아주 크게</option></select>
     <label class="bg"><input type="checkbox" id="text-bg"> 바탕</label>
   </div>
+  <div class="stamp-opts" id="stamp-opts" hidden><span id="stamp-say"></span><button id="stamp-again" class="ghost" type="button" hidden>다시 고르기</button></div>
   <div class="history">
     <button id="undo" title="되돌리기 (⌘/Ctrl+Z)">↶</button>
     <button id="redo" title="다시 하기 (⇧⌘/Ctrl+⇧Z)">↷</button>
@@ -73,6 +78,7 @@
   </section>
   <div class="paper" id="paper" hidden>
     <canvas id="canvas"></canvas>
+    <div id="brush" class="brush" hidden aria-hidden="true"></div>
     <textarea id="writer" class="writer" hidden spellcheck="false" aria-label="그림에 넣을 글자"></textarea>
     <div class="crop-bar" id="crop-bar" hidden><button id="crop-ok" class="go">✓ 자르기</button><button id="crop-no" class="ghost">그만두기</button></div>
   </div>

@@ -11,9 +11,15 @@ button{cursor:pointer;border:0;background:none}
 .brand{display:flex;align-items:center;gap:6px;font-size:13px;margin-right:4px;white-space:nowrap}
 .brand .mark{color:var(--lime)}
 .brand span:last-child{opacity:.7}
-.tools,.inks,.sizes,.history,.actions,.text-opts{display:flex;align-items:center;gap:3px}
+.tools,.inks,.sizes,.history,.actions,.text-opts,.stamp-opts{display:flex;align-items:center;gap:3px}
 .tools{background:rgba(255,255,255,.08);border-radius:10px;padding:3px}
 .tools button{width:32px;height:30px;border-radius:7px;font-size:16px;line-height:1}
+.tools svg{width:20px;height:20px;display:block;margin:auto;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.tools svg.hand{height:25px;width:26px;stroke-width:8}
+.tools svg.hand circle{fill:var(--lime);stroke:var(--ink);stroke-width:5}
+.tools svg.hand text{fill:var(--ink);stroke:none;font:800 64px/1 system-ui,sans-serif;text-anchor:middle}
+.tools button.on svg.hand circle{fill:var(--ink);stroke:var(--lime)}
+.tools button.on svg.hand text{fill:var(--lime)}
 .tools button:hover{background:rgba(255,255,255,.14)}
 .tools button.on{background:var(--lime);color:var(--ink);font-weight:700}
 .inks button{width:20px;height:20px;border-radius:50%;border:2px solid rgba(255,255,255,.35)}
@@ -25,6 +31,10 @@ button{cursor:pointer;border:0;background:none}
 .sizes button.on{background:rgba(255,255,255,.18)}
 .text-opts select{background:#24504a;border:0;border-radius:7px;padding:4px 6px}
 .text-opts .bg{display:flex;gap:4px;align-items:center;font-size:12px}
+/* 도장 안내는 도구 줄 아래에 매단다. 줄 안에 두면 고르는 순간 줄이 늘어 그림이 밀린다. 높이는 그림 위 빈 칸(26px)만큼. */
+.bar{position:relative}
+.stamp-opts{position:absolute;left:50%;top:100%;transform:translateX(-50%);height:25px;padding:0 6px 0 12px;border-radius:0 0 10px 10px;background:var(--ink);font-size:12px;white-space:nowrap;gap:8px}
+.stamp-opts .ghost{padding:1px 8px;font-size:12px;line-height:17px}
 .history button{width:30px;height:30px;border-radius:7px;font-size:17px}
 .history button:disabled{opacity:.35;cursor:default}
 .history button:not(:disabled):hover{background:rgba(255,255,255,.14)}
@@ -41,6 +51,10 @@ button{cursor:pointer;border:0;background:none}
 .stage{flex:1;overflow:auto;display:grid;place-items:start center;padding:26px}
 .paper{position:relative;box-shadow:0 6px 30px rgba(20,40,30,.22);background:#fff;line-height:0}
 .paper canvas{display:block;touch-action:none}
+/* 지우개 · 도장이 닿는 크기. 마우스를 따라다니며 그림은 다시 그리지 않는다. */
+.brush{position:absolute;pointer-events:none;transform:translate(-50%,-50%);border:1.5px solid #173b36;outline:1px solid rgba(255,255,255,.9);border-radius:50%}
+.brush.tile{border-radius:0;border-style:dashed;opacity:.65}
+.brush canvas{display:block;width:100%;height:100%}
 .writer{position:absolute;min-width:40px;min-height:1.4em;border:1px dashed #1c7ed6;background:rgba(255,255,255,.35);outline:0;resize:none;overflow:hidden;padding:2px 4px;line-height:1.25;white-space:pre;font-family:-apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Pretendard Variable','Segoe UI',sans-serif;font-weight:700}
 .crop-bar{position:absolute;display:flex;gap:6px;line-height:1.5}
 .crop-bar .ghost{background:#fff;color:var(--ink);box-shadow:0 2px 8px rgba(0,0,0,.2)}
