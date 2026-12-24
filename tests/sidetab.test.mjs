@@ -76,6 +76,14 @@ test('책갈피의 세로 도크: 사이드바 도크와 같은 명령을 앱에
     mock.nativeMessages.length=0;
     for(const action of ['stop','through','pins'])assert.equal((await send('side-dock',{action},top)).ok,true,action);
     assert.deepEqual(said(),['stop','pins-through','pins-clear']);
+    // 판서: 앱이 답에 board 를 실으면 그대로, 옛 앱(모르는 명령을 조용히 흘린다)이면 새 앱을 받으라고 알린다.
+    mock.nativeMessages.length=0;mock.native.presenter.board=true;
+    const wrote=await send('side-dock',{action:'board'},top);assert.equal(wrote.ok,true);assert.deepEqual(said(),['board']);
+    assert.equal((await send('presenter-command',{action:'board'})).data.board,true,'사이드바 · 떠 있는 도크도 같은 길');
+    delete mock.native.presenter.board;mock.nativeMessages.length=0;
+    const old=await send('presenter-command',{action:'board'});assert.equal(old.ok,false);assert.match(old.error,/옛 버전이라 판서를 할 수 없습니다/);
+    assert.deepEqual(said(),['board','state'],'방금 켜진 앱일 수 있으니 한 번 더 묻고 나서 말한다');
+    assert.equal((await send('presenter-command',{action:'state'})).ok,true,'다른 명령은 옛 앱에서도 그대로');
     mock.nativeMessages.length=0;mock.native.presenter.focus=false;
     await send('side-dock',{action:'focus'},top);
     assert.deepEqual(said(),['state','focus-on'],'꺼져 있으면 켠다');

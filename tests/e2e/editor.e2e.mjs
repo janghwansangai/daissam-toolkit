@@ -139,7 +139,7 @@ try {
   };
   await viaApp('사이드바 캡처 탭 · 선택 영역', () => p.eval(`document.getElementById('cap-area').click()`));
   await viaApp('사이드바 도크 · 선택 영역', () => p.eval(`document.getElementById('dock-cap-area').click()`));
-  await p.eval(`chrome.windows.create({url:chrome.runtime.getURL('dock.html'),type:'popup',width:404,height:76}).then(w=>w.id)`);
+  await p.eval(`chrome.windows.create({url:chrome.runtime.getURL('dock.html'),type:'popup',width:437,height:76}).then(w=>w.id)`);
   const dockT = await waitPage(ORIGIN + '/dock.html');
   const dk = dockT && await attach(dockT);
   if (dk) await dk.waitFor(`document.readyState==='complete'&&!!document.getElementById('d-area')`, 8000);

@@ -52,13 +52,13 @@ async function api(type,data={}) {
   return r.data;
 }
 function notice(message=''){ $('notice').textContent=message;$('notice').hidden=!message; }
-function event(id,type,fn){$(id).addEventListener(type,async e=>{try{notice();await fn(e);}catch(err){notice(err.message);if(String(err.message).startsWith('발표 도우미 앱이 필요합니다'))appMissing(err.message);}});}
+function event(id,type,fn){$(id).addEventListener(type,async e=>{try{notice();await fn(e);}catch(err){notice(err.message);if(/^발표 도우미 앱이 (필요합니다|옛 버전)/.test(err.message))appMissing(err.message);}});}
 // 발표 도우미 앱이 없을 때. 안내가 화면 아래에만 뜨면 놓치기 쉬워 도크 위 줄에도 띄우고,
 // 발표 탭의 ‘발표 프로그램 다운로드’ 를 펼쳐 바로 받을 수 있게 한다.
 let appMissingTimer=0;
 function appMissing(message){
   const tip=$('dock-tip');
-  tip.textContent='⚠ 발표 도우미 앱이 필요합니다 · 발표 탭에서 받으세요';tip.classList.add('warn');
+  tip.textContent=(message.includes('옛 버전')?'⚠ 새 ':'⚠ ')+'발표 도우미 앱이 필요합니다 · 발표 탭에서 받으세요';tip.classList.add('warn');
   clearTimeout(appMissingTimer);
   appMissingTimer=setTimeout(()=>{tip.classList.remove('warn');tip.textContent=DOCK_TIP;},8000);
   const tab=document.querySelector('[data-page="presenter"]');
@@ -209,7 +209,7 @@ event('ui-track','input',saveLook);
 loadLook().catch(()=>{});
 // 도크만 따로 띄운다. 단추 줄 하나짜리 작은 창이고, 자리는 사용자가 끌어 옮긴다.
 // 처음에는 화면 위쪽 가운데. 한 번 옮기면 그 자리를 기억해 다음에도 거기서 열린다.
-const DOCK_SIZE={width:404,height:76};
+const DOCK_SIZE={width:437,height:76};
 event('dock-pop','click',async()=>{
   const saved=(await chrome.storage.local.get('dockSpot')).dockSpot;
   const left=Number.isFinite(saved?.left)?saved.left:Math.round(screen.availLeft+(screen.availWidth-DOCK_SIZE.width)/2);
@@ -222,6 +222,7 @@ event('dock-pop','click',async()=>{
 event('dock-present','click',async()=>{$('present-start').click();});
 event('dock-stop','click',async()=>{$('present-stop').click();});
 event('dock-focus','click',()=>{$('present-focus').click();});
+event('dock-board','click',()=>{$('present-board').click();});
 event('dock-snip','click',()=>{$('pin-snip').click();});
 // ‘클립보드를 화면에 붙이기’ 는 도크에서 뺐다(자리가 모자라 단추가 아랫줄로 내려갔다).
 // 발표 탭의 같은 단추와 단축키(⌃⌥V · Ctrl+Alt+V)로 그대로 쓸 수 있고, 따로 띄운 도크 창에는 남아 있다.
@@ -512,7 +513,7 @@ event('copy-note','click',async()=>{
 const THIS_OS=/Mac/i.test(navigator.userAgent)?'mac':'win';
 const OS_NAME={mac:'맥',win:'윈도우'};
 let hotkeys={mac:{...HOT_DEFAULTS},win:{...HOT_DEFAULTS}};
-let hotOS=THIS_OS,hotArmed=null;
+let hotOS=THIS_OS,hotArmed=null,boardKey='';
 const OS_RULES={
   mac:'맥이 먼저 가져가는 조합은 고를 수 없게 막아 두었습니다 — Command(⌘) 조합 전체, Option+Shift(특수문자 입력), F1~F12(밝기·미션 컨트롤·VoiceOver), 수정 키 하나만 쓰는 조합. ⌃⌥(Control+Option) 조합이 가장 안전합니다.',
   win:'윈도우가 먼저 가져가는 조합은 고를 수 없게 막아 두었습니다 — Windows(⊞) 키 조합 전체, Alt+Shift(키보드 배열 바꾸기), Alt+Tab·Alt+F4·Ctrl+Alt+Del·Ctrl+Shift+Esc, F1~F12, 수정 키 하나만 쓰는 조합. Ctrl+Shift 조합은 고를 수는 있지만 Chrome과 겹치므로 Ctrl+Alt 조합을 권합니다.'
@@ -532,6 +533,8 @@ function showHotkeys(){
   }
   $('os-mac').classList.toggle('selected',hotOS==='mac');
   $('os-win').classList.toggle('selected',hotOS==='win');
+  // 판서 단축키는 정해져 있다. 같은 조합을 다른 기능에 주면 앱이 비켜 가고, 어디로 비켰는지는 앱이 알려 준다.
+  $('key-board').textContent=hotShow(hotOS===THIS_OS&&boardKey||'ctrl+alt+W',hotOS);
   $('key-wheel').textContent=(hotOS==='mac'?'⌃⌥':'Ctrl+Alt')+' 휠';
   $('key-wheel-ring').textContent=(hotOS==='mac'?'⌃⌥⇧':'Ctrl+Alt+Shift')+' 휠';
   $('presenter-entry').textContent=hotOS==='mac'?'메뉴 막대에서도':'트레이에서도';
@@ -616,12 +619,13 @@ async function knobChanged(){
   clearTimeout(knobTimer);
   knobTimer=setTimeout(()=>{ api('presenter-command',knobPayload()).catch(()=>{}); },120);
 }
-let focusOn=false,presenting=false,pinCount=0,throughCount=0;
+let focusOn=false,presenting=false,boardOn=false,pinCount=0,throughCount=0;
 // 집중 모드는 발표 중에만 뜻이 있다. 앱이 알려 준 상태 그대로 버튼을 맞춘다.
 function showFocus(){
   // 어떤 버튼도 잠그지 않는다. 앱이 시작되는 데 시간이 걸려 상태를 늦게 알려 주면
   // 그 버튼이 영영 눌리지 않는 채로 남는다(v0.12.0 과 같은 실수). 안내는 앱이 직접 한다.
   $('present-focus').setAttribute('aria-checked',String(focusOn));
+  $('present-board').setAttribute('aria-checked',String(boardOn));
   $('present-focus').title='포인터 둘레만 남기고 바깥을 가립니다. 발표 중에만 듣습니다.';
   $('present-start').classList.toggle('go',!presenting);
   $('present-stop').classList.toggle('go',presenting);
@@ -631,6 +635,7 @@ function showFocus(){
   // 도크는 모든 탭에서 보인다. 상태를 색으로만 알린다.
   $('dock-present').classList.toggle('on',presenting);
   $('dock-focus').classList.toggle('on',focusOn);
+  $('dock-board').classList.toggle('on',boardOn);
   $('dock-pins').classList.toggle('on',pinCount>0);
   $('dock-through').classList.toggle('on',throughCount>0);
 }
@@ -671,6 +676,8 @@ function applyPresenterState(data){
   const stale=(key,value)=>!!wish&&wish[key]!==undefined&&value!==wish[key];
   if(typeof data.presenting==='boolean'&&!stale('presenting',data.presenting))presenting=data.presenting;
   if(typeof data.focus==='boolean'&&!stale('focus',data.focus))focusOn=data.focus;
+  boardOn=data.board===true;
+  if(typeof data.boardKey==='string'&&data.boardKey!==boardKey){boardKey=data.boardKey;showHotkeys();}
   if(typeof data.pins==='number')pinCount=data.pins;
   if(typeof data.through==='number')throughCount=data.through;
   if(wish){
@@ -697,7 +704,7 @@ function showAppNotice(data){
 async function refreshPresenter(){
   try{applyPresenterState(await api('presenter-command',{action:'state'}));}
   catch{
-    presenting=false;focusOn=false;showFocus();
+    presenting=false;focusOn=false;boardOn=false;showFocus();
     const box=$('key-app');box.className='app-keys warn';
     box.textContent='발표 도우미에 연결하지 못했습니다. 앱을 설치하고(맥은 메뉴 막대 → 클립보드 도우미 → 등록) Chrome 을 다시 켜 주세요.';
   }
@@ -725,6 +732,12 @@ event('present-focus','click',async()=>{
   focusOn=next; if(next)presenting=true; showFocus();
   await present(next?'focus-on':'focus-off');
   notice(next?'집중 모드를 켭니다. 발표가 함께 켜집니다.':'집중 모드를 껐습니다.');
+  settleLater();
+});
+// 화면에 판서하기. 켜고 끄는 것은 앱이 정하고(도구 상자에서도 끝낼 수 있다) 여기서는 앱이 알려 준 대로만 보여 준다.
+event('present-board','click',async()=>{
+  applyPresenterState(await present('board'));
+  notice(boardOn?'화면에 바로 쓰세요. 도구 상자는 화면 오른쪽 끝에 있고, Esc 를 누르면 판서를 남긴 채 마우스를 씁니다.':'판서를 끝냈습니다. 다시 켜서 ↶ 를 누르면 되살아납니다.');
   settleLater();
 });
 // 화면 조각 핀. 발표 중이 아니어도 앱만 떠 있으면 쓸 수 있어 상태를 보고 막지 않는다.

@@ -958,6 +958,15 @@ async function sidePick(action,after,wait){
   if(action==='snip'){ tell('화면 조각',why.message); throw why; }
   return runCapture('area',{...(after?{after}:{}),notify:true});
 }
+// 화면에 판서하기(앱이 화면 위에 그린다). 옛 앱은 모르는 명령을 조용히 흘려보내 단추가 죽은 것처럼 보인다.
+// 판서를 아는 앱은 답에 board 를 싣는다. 없으면 — 방금 켜져 아직 상태를 적지 못했을 수 있으니 한 번 더 묻고 — 새 앱을 받으라고 알린다.
+async function boardAnswer(reply){
+  if(typeof reply?.board==='boolean')return reply;
+  await new Promise(resolve=>setTimeout(resolve,900));
+  const again=await presenterSay({type:'presenter',action:'state'}).catch(()=>null);
+  if(typeof again?.board==='boolean')return again;
+  throw Error('발표 도우미 앱이 옛 버전이라 판서를 할 수 없습니다. 사이드바 ‘발표’ 탭의 ‘발표 프로그램 다운로드’에서 새 앱을 받아 다시 설치해 주세요.');
+}
 // 책갈피에서 펼친 세로 도크의 단추. 사이드바의 도크와 같은 일을 하고, 여기 적힌 것만 받는다.
 const SIDE_DOCK_SAY={stop:'stop',through:'pins-through',pins:'pins-clear'};
 async function sideDock(action,tab){
@@ -973,6 +982,7 @@ async function sideDock(action,tab){
     const {presentKnobs:k}=await chrome.storage.local.get('presentKnobs');
     return say('start',k?{dim:String(k.dim/100),blur:String(k.blur),ringSize:String(k.ringSize),ring:String(k.ring)}:{});
   }
+  if(action==='board')return boardAnswer(await say('board'));
   if(action==='focus')return say((await say('state'))?.focus?'focus-off':'focus-on');
   if(action==='snip')return sidePick('snip','',150);
   // 캡처는 캡처 탭의 ‘캡처 후’ 설정대로. 편집기면 앱(폴더 저장 + 복사만 한다)에 맡기지 않고 탭 안에서 고른다.
@@ -981,7 +991,7 @@ async function sideDock(action,tab){
   if(action==='lock')return lock('button');
   if(action==='pop'){
     const {dockSpot}=await chrome.storage.local.get('dockSpot'),win=await chrome.windows.get(tab.windowId);
-    const size={width:404,height:76},left=Number.isFinite(dockSpot?.left)?dockSpot.left:Math.round((win.left||0)+((win.width||size.width)-size.width)/2),top=Number.isFinite(dockSpot?.top)?dockSpot.top:(win.top||0)+12;
+    const size={width:437,height:76},left=Number.isFinite(dockSpot?.left)?dockSpot.left:Math.round((win.left||0)+((win.width||size.width)-size.width)/2),top=Number.isFinite(dockSpot?.top)?dockSpot.top:(win.top||0)+12;
     const made=await chrome.windows.create({url:chrome.runtime.getURL('dock.html'),type:'popup',...size,left,top,focused:true});
     await chrome.windows.update(made.id,{left,top,...size}).catch(()=>{});
     return true;
@@ -1220,7 +1230,7 @@ chrome.runtime.onMessage.addListener((m,sender,reply)=>{
       // 도우미가 앱에 명령을 넘기지 못한 경우. 예전에는 이 답을 그냥 흘려보내 사이드바가
       // 아무 말도 하지 않았고, 사용자는 버튼이 죽은 것으로만 보였다.
       if(reply&&reply.ok===false)throw Error(String(reply.message||'발표 도우미 앱에 명령을 전달하지 못했습니다.'));
-      return reply;
+      return m.action==='board'?boardAnswer(reply):reply;
     }
     // 아래 둘은 잠금과 상관없이 받는다. 이미 돌고 있는 녹화의 표시기가 잠금 때문에
     // 사라지거나, 권한 안내 단추가 죽으면 안 된다. 확장 페이지에서만 부를 수 있는 것은 그대로다.

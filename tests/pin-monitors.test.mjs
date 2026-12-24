@@ -8,7 +8,7 @@ import {readFileSync,writeFileSync,mkdtempSync,rmSync,existsSync} from 'node:fs'
 import {execFileSync} from 'node:child_process';import {tmpdir,homedir} from 'node:os';import {join} from 'node:path';
 
 const cs=readFileSync('presenter/windows/Presenter.cs','utf8');
-const pin=cs.slice(cs.indexOf('sealed class PinForm:Form'));
+const pin=cs.slice(cs.indexOf('partial class PinForm:Form'));
 function block(text,from){let depth=0;for(let i=from;i<text.length;i++){if(text[i]==='{')depth++;else if(text[i]==='}'){depth--;if(!depth)return text.slice(from,i+1);}}throw new Error('괄호가 맞지 않습니다');}
 function method(sig){const at=pin.indexOf(sig);return at<0?'':sig+block(pin,pin.indexOf('{',at));}
 function dragLine(){

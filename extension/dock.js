@@ -22,7 +22,8 @@ function act(id, run, saying) {
     try { await run(); } catch (error) {
       // 발표 도우미 앱이 없을 때는 무엇을 해야 하는지 짧게, 오래 보여 준다(사용자 보고: 눌러도 안내가 없다).
       const missing = String(error.message).startsWith('발표 도우미 앱이 필요합니다');
-      tip(missing ? '⚠ 발표 도우미 앱이 필요합니다 · 사이드바 발표 탭에서 받으세요' : error.message, missing ? 8000 : 4000);
+      const old = String(error.message).startsWith('발표 도우미 앱이 옛 버전');
+      tip(missing ? '⚠ 발표 도우미 앱이 필요합니다 · 사이드바 발표 탭에서 받으세요' : old ? '⚠ 새 발표 도우미 앱이 필요합니다 · 사이드바 발표 탭에서 받으세요' : error.message, missing || old ? 8000 : 4000);
       return;
     }
     setTimeout(() => { refresh().catch(() => {}); }, 600);
@@ -32,6 +33,7 @@ const present = action => api('presenter-command', {action});
 act('d-present', () => present('start'), '발표를 시작합니다…');
 act('d-stop', () => present('stop'), '발표를 끝냅니다…');
 act('d-focus', () => present(state.focus ? 'focus-off' : 'focus-on'), '집중 모드…');
+act('d-board', async () => { state = {...state, ...await present('board')}; show(); }, '화면에 판서하기…');
 act('d-snip', () => present('snip'), '자를 곳을 끌어 주세요');
 act('d-clip', () => present('pin-clip'), '클립보드를 붙입니다…');
 act('d-through', () => present('pins-through'), '핀 클릭 통과…');
@@ -72,11 +74,11 @@ $('d-close').addEventListener('click', () => window.close());
 
 // ── 창 자리 ──
 // 처음 열 때는 화면 위쪽 가운데. 그 뒤로는 사용자가 옮긴 자리를 그대로 쓴다.
-export const DOCK_SIZE = {width: 404, height: 76};
+export const DOCK_SIZE = {width: 437, height: 76};
 // 창 안쪽이 이만큼이면 단추 줄이 딱 들어간다. 바깥 크기는 제목 표시줄 두께만큼 더 크고,
 // 그 두께는 Chrome 판마다 다르다(시험용 Chrome 에서는 88px 이나 됐다). 그래서 실제 안쪽을
 // 재서 바깥 크기를 맞춘다. 이 손질이 없으면 단추 줄이 잘려 8px 만 보였다.
-const INSIDE = {width: 404, height: 40};
+const INSIDE = {width: 437, height: 40};
 async function fit() {
   for (let step = 0; step < 4; step++) {
     const me = await chrome.windows.getCurrent();
@@ -106,10 +108,11 @@ async function remember() {
 }
 
 // ── 상태 ──
-let state = {presenting: false, focus: false, pins: 0, through: 0};
+let state = {presenting: false, focus: false, board: false, pins: 0, through: 0};
 function show() {
   $('d-present').classList.toggle('on', state.presenting);
   $('d-focus').classList.toggle('on', state.focus);
+  $('d-board').classList.toggle('on', state.board === true);
   $('d-pins').classList.toggle('on', state.pins > 0);
   $('d-through').classList.toggle('on', state.through > 0);
 }

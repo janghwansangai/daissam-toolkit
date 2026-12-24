@@ -39,7 +39,8 @@
 /* 늘 보이는 빠른 조작 도크 — 어느 탭에서나 스크롤 없이 닿는다 */
 /* 도크는 스크롤해도 늘 보이도록 위에 붙여 둔다. main 의 좌우 여백만큼 밖으로 빼서
    가장자리까지 덮어야, 아래 내용이 도크 옆으로 비쳐 지나가지 않는다. */
-.dockbar{position:sticky;top:0;z-index:20;background:var(--paper);margin:-14px -18px 8px;padding:8px 18px 4px;box-shadow:0 6px 10px -8px #203c3326}
+/* 단추 크기는 창이 아니라 이 줄의 폭을 보고 정한다. 윈도우에서는 세로 스크롤 막대가 15px 남짓을 가져간다. */
+.dockbar{container:dockbar/inline-size;position:sticky;top:0;z-index:20;background:var(--paper);margin:-14px -18px 8px;padding:8px 18px 4px;box-shadow:0 6px 10px -8px #203c3326}
 .dockbar nav{margin-bottom:0}
 @media(max-width:359px){.dockbar{margin:-12px -13px 8px;padding:8px 13px 0}}
 .dock{display:flex;align-items:center;flex-wrap:wrap;gap:2px;background:var(--ink);border-radius:10px;padding:4px 5px}.dock-main,.dock-side{display:flex;align-items:center;gap:2px;flex-wrap:wrap}
@@ -129,8 +130,8 @@
 .dock-cap{display:flex;align-items:center;gap:2px;padding:0 5px;border-left:1px solid rgba(255,255,255,.14);border-right:1px solid rgba(255,255,255,.14)}
 .dock-cap+.dock-side{margin-left:3px}
 /* 사이드바를 좁게 쓰면 단추가 아랫줄로 내려간다. 좁아질수록 조금씩 줄여 한 줄을 지킨다. */
-@media(max-width:379px){.dockbtn{width:22px;height:22px;font-size:0.7143rem}.dockbtn svg{width:12px;height:12px}.dock-cap{padding:0 3px}}
-@media(max-width:329px){.dockbtn{width:20px;height:20px}.dockbtn svg{width:11px;height:11px}.dock{gap:1px}.dock-main,.dock-side{gap:1px}.dock-cap{gap:1px;padding:0 2px}}
+@container dockbar (max-width:353px){.dockbtn{width:22px;height:22px;font-size:0.7143rem}.dockbtn svg{width:12px;height:12px}.dock-cap{padding:0 3px}}
+@container dockbar (max-width:323px){.dockbtn{width:20px;height:20px}.dockbtn svg{width:11px;height:11px}.dock{gap:1px}.dock-main,.dock-side{gap:1px}.dock-cap{gap:1px;padding:0 2px}}
 .busy-cap{opacity:.6;pointer-events:none}
 body.capturing .cap-tile,body.capturing .cap-row,body.capturing #dock-cap-area,body.capturing #dock-cap-full{opacity:.55;pointer-events:none}
 /* 전체 백업 · 복원 */

@@ -117,7 +117,12 @@ test('윈도우에서 녹화 제외는 표시기와 렌즈에만 걸린다', () 
   const calls = cs.split('\n')
     .filter(line => !line.trim().startsWith('//') && !line.includes('DllImport'))
     .join('\n').match(/Native\.SetWindowDisplayAffinity\([^)]*\)/g) || [];
-  assert.equal(calls.length, 2, '두 곳(표시기 · 렌즈)에서만 부른다: ' + calls.join(' / '));
+  const always = calls.filter(call => call.includes('(Handle,'));
+  assert.equal(always.length, 2, '두 곳(표시기 · 렌즈)에서만 부른다: ' + calls.join(' / '));
+  // 판서 모자이크는 그 자리 화면을 찍는 동안만 판서 창을 빼고, 어떻게 끝나든 되돌린다. 판서는 녹화에 담겨야 한다.
+  assert.equal(calls.length, 4, calls.join(' / '));
+  const grab = cs.slice(cs.indexOf('public static Bitmap Grab('), cs.indexOf('// 화면 조각 핀 ---', cs.indexOf('public static Bitmap Grab(')));
+  assert.match(grab, /finally\{[^\n]*if\(off\)Native\.SetWindowDisplayAffinity\(without,0\);\}/);
   const badge = cs.slice(cs.indexOf('sealed class BadgeForm:Form'), cs.indexOf('sealed class Presenter', cs.indexOf('sealed class BadgeForm:Form')) + 1);
   assert.match(badge, /SetWindowDisplayAffinity\(Handle,Native\.ExcludeFromCapture\)/, '표시기');
   const of = name => { const at = cs.indexOf('sealed class ' + name + ':Form'); return cs.slice(at, cs.indexOf('\n  sealed class ', at + 20)); };
@@ -329,7 +334,7 @@ test('윈도우 버전 표시는 <Version> 을 따라가고, 클릭 통과는 �
 // 디스플레이가 바뀌었다는 모달 알림이 발표 중이 아닐 때도 떠서 일을 막았다(윈도우).
 test('윈도우 디스플레이 알림은 발표 중일 때만, 막지 않는 알림으로', () => {
   const cs = readFileSync('presenter/windows/Presenter.cs', 'utf8');
-  const body = cs.slice(cs.indexOf('void DisplayChanged('), cs.indexOf('void DisplayChanged(') + 400);
+  const body = cs.slice(cs.indexOf('void DisplayChanged('), cs.indexOf('void PowerChanged('));
   assert.doesNotMatch(body, /MessageBox\.Show/);
   assert.match(body, /if\(!active\)return;/);
   assert.match(body, /Tell\("디스플레이가 바뀌어/);
@@ -426,8 +431,13 @@ test('사이드바 도크는 한 줄에 들어간다', () => {
   assert.doesNotMatch(html, /id="dock-clip"/);
   assert.doesNotMatch(css, /\.dock-cap\{[^}]*margin-left:auto/);
   assert.doesNotMatch(css, /\.dock-side\{margin-left:auto\}/);
-  const buttons = (html.match(/class="dockbtn"/g) || []).length;
-  assert.ok(buttons * 26 + 30 <= 330, '사이드바 최소 너비에 들어간다: ' + buttons + '개');
+  // 단추 줄이 차지하는 폭 = 단추 × (크기 + 틈) + 나머지(도크 안쪽 여백 · 가운데 칸막이). 실제 Chrome 으로 잰 값과 맞춰 두었다(v0.48.0).
+  const buttons = (html.match(/class="dockbtn"/g) || []).length, wide = (size, gap, rest) => buttons * (size + gap) + rest;
+  const steps = [...css.matchAll(/@container dockbar \(max-width:(\d+)px\)\{\.dockbtn\{width:(\d+)px/g)].map(m => [Number(m[1]), Number(m[2])]);
+  assert.deepEqual(steps, [[353, 22], [323, 20]]);
+  assert.ok(wide(24, 2, 38) <= 354, '넓을 때: ' + wide(24, 2, 38));
+  assert.ok(wide(22, 2, 34) <= 324, '좁을 때: ' + wide(22, 2, 34));
+  assert.ok(wide(20, 1, 33) <= 360 - 36 - 17, '사이드바 최소 너비 + 스크롤 막대: ' + wide(20, 1, 33));
 });
 
 // 따로 띄운 도크는 단추 줄 하나뿐이다(알림줄·자리 고르는 줄 없음). 자리는 사용자가 옮긴다.
@@ -435,9 +445,9 @@ test('따로 띄운 도크는 단추 줄 하나이고 처음에는 위쪽 가운
   const dock = readFileSync('extension/dock.js', 'utf8');
   const html = readFileSync('extension/dock.html', 'utf8');
   assert.doesNotMatch(html, /class="where"/, '자리 고르는 줄은 없앴다');
-  assert.equal((html.match(/class="btn"/g) || []).length, 11);
+  assert.equal((html.match(/class="btn"/g) || []).length, 12);
   // 창 안쪽을 재서 바깥 크기를 맞춘다(제목 표시줄 두께가 Chrome 마다 달라 단추 줄이 잘렸다).
-  assert.match(dock, /const INSIDE = \{width: 404, height: 40\}/);
+  assert.match(dock, /const INSIDE = \{width: 437, height: 40\}/);
   assert.match(dock, /async function fit\(\)/);
   assert.match(dock, /screen\.availWidth - DOCK_SIZE\.width\) \/ 2/);
   assert.match(dock, /dockSpot: \{left: me\.left, top: me\.top\}/);
