@@ -62,6 +62,7 @@ namespace BrowserSheriff {
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int wide,int tall,uint flags);
     [DllImport("user32.dll")] public static extern IntPtr GetTopWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr window,uint command);
+    [DllImport("imm32.dll")] public static extern uint ImmGetVirtualKey(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
     [StructLayout(LayoutKind.Sequential)] public struct Rect {public int Left,Top,Right,Bottom;}
@@ -90,11 +91,16 @@ namespace BrowserSheriff {
     public Color Ink {get{return ink;}set{if(ink==value)return;ink=value;Invalidate();}}
     public int Span {
       get{return span;}
-      set{
-        int wanted=Math.Max(16,Math.Min(280,value));
-        if(span==wanted)return;
-        span=wanted;Refit();
-      }
+      set{Wear(value,false);}
+    }
+    // 집중 모드에서는 같은 창이 원 테두리가 된다. 예전에는 이 창을 숨기고 어두운 덮개의 구멍만 남겨서,
+    // 밝은 그대로인 핀 위로 가면 원이 통째로 사라졌다(사용자 보고, 2026-12-24).
+    bool framing=false;
+    public const int Frame=5;
+    public void Wear(int wanted,bool frame){
+      wanted=Math.Max(16,Math.Min(frame?1000:280,wanted));
+      if(span==wanted&&framing==frame)return;
+      span=wanted;framing=frame;Refit();
     }
     void Refit(){
       int side=Math.Max(10,span);
@@ -103,7 +109,7 @@ namespace BrowserSheriff {
     }
     // 고리 두께는 지름의 1/14. 예전 1/7 이 너무 굵다는 의견이라 절반으로 줄였다.
     // 아주 작게 줄어들 때를 대비해 2px 아래로는 내려가지 않는다.
-    float Band {get{return Math.Max(2f,Width/14f);}}
+    float Band {get{return framing?Frame:Math.Max(2f,Width/14f);}}
     void Carve(){
       float outer=Width/2f,inner=Math.Max(1f,outer-Band);
       using(GraphicsPath path=new GraphicsPath()){
@@ -209,7 +215,7 @@ namespace BrowserSheriff {
   // 조각 위에 그리기. 표시는 그림 좌표로 담는다. 그래야 핀을 키우거나 줄여도 같은 자리에 남고,
   // 굽기(Flatten)할 때 그대로 그려 넣을 수 있다.
   sealed class Mark {
-    public int Kind;                    // 0 펜, 1 원, 2 선, 3 모자이크, 4 글자
+    public int Kind;                    // 0 펜, 1 원, 2 선, 3 모자이크, 4 글자, 5 화살표, 6 사각형, 7 클릭 표시. 8 지우개는 도구로만 쓴다
     public List<PointF> Points=new List<PointF>();
     public PointF From,To;
     public Color Ink=Color.Red;
@@ -217,12 +223,149 @@ namespace BrowserSheriff {
     public List<Color> Tints=new List<Color>();
     public float Width=5,Size=24;
     public string Text="";
-    public Bitmap Tile;
+    public Bitmap Tile;                 // 치우는 일은 핀(PinForm.tiles)이 맡는다. 되돌리기에 남은 표시와 나눠 쓰기 때문이다
     public RectangleF Box {
       get {
         return RectangleF.FromLTRB(Math.Min(From.X,To.X),Math.Min(From.Y,To.Y),
                                    Math.Max(From.X,To.X),Math.Max(From.Y,To.Y));
       }
+    }
+    // 되돌리기에 담긴 것과 나눠 쓰는 표시는 고치기 전에 베껴 쓴다.
+    public Mark Copy(){
+      return new Mark{Kind=Kind,Points=new List<PointF>(Points),From=From,To=To,Ink=Ink,
+                      Tints=new List<Color>(Tints),Width=Width,Size=Size,Text=Text,Tile=Tile};
+    }
+    static bool Near(PointF a,PointF b){return Math.Abs(a.X-b.X)<.5f&&Math.Abs(a.Y-b.Y)<.5f;}
+    // 되돌리기에서 ‘바뀐 것이 없는 걸음’을 가려낸다. 글상자는 자리를 화면 좌표로 갔다 오며 조금 어긋난다.
+    public bool Same(Mark other){
+      if(ReferenceEquals(this,other))return true;
+      if(Kind!=other.Kind||Text!=other.Text||Ink.ToArgb()!=other.Ink.ToArgb()
+         ||Math.Abs(Width-other.Width)>=.01f||Math.Abs(Size-other.Size)>=.01f
+         ||!Near(From,other.From)||!Near(To,other.To)
+         ||Points.Count!=other.Points.Count||Tints.Count!=other.Tints.Count)return false;
+      for(int i=0;i<Points.Count;i++)if(!Near(Points[i],other.Points[i]))return false;
+      for(int i=0;i<Tints.Count;i++)if(Tints[i].ToArgb()!=other.Tints[i].ToArgb())return false;
+      return true;
+    }
+  }
+  // 도형 계산만 모은 곳. 창도 화면도 모른다. 맥(InkShape)과 숫자와 셈이 같아야 두 앱의 그림이 같다.
+  static class InkShape {
+    // 점과 선분 사이의 거리
+    public static float Gap(PointF p,PointF a,PointF b){
+      float dx=b.X-a.X,dy=b.Y-a.Y,far=dx*dx+dy*dy;
+      float t=far==0?0:Math.Max(0f,Math.Min(1f,((p.X-a.X)*dx+(p.Y-a.Y)*dy)/far));
+      return Far(p.X-a.X-t*dx,p.Y-a.Y-t*dy);
+    }
+    static float Far(float x,float y){return (float)Math.Sqrt((double)x*x+(double)y*y);}
+    static float Side(PointF p,PointF q,PointF r){return (q.X-p.X)*(r.Y-p.Y)-(q.Y-p.Y)*(r.X-p.X);}
+    // 두 선분 사이의 거리. 엇갈리면 0.
+    public static float Gap(PointF a,PointF b,PointF c,PointF d){
+      if(Side(a,b,c)*Side(a,b,d)<0&&Side(c,d,a)*Side(c,d,b)<0)return 0;
+      return Math.Min(Math.Min(Gap(a,c,d),Gap(b,c,d)),Math.Min(Gap(c,a,b),Gap(d,a,b)));
+    }
+    // 화살표. 몸통은 촉 안쪽(neck)에서 끝나야 굵은 선의 둥근 끝이 촉 밖으로 삐져나오지 않는다.
+    public static void Arrow(PointF a,PointF b,float width,float wanted,out PointF neck,out PointF left,out PointF right,out float shaft){
+      float far=Far(b.X-a.X,b.Y-a.Y);
+      if(far<=.01f){neck=left=right=b;shaft=0;return;}
+      float ux=(b.X-a.X)/far,uy=(b.Y-a.Y)/far;
+      float head=Math.Min(far,wanted>0?wanted:8+width*2.6f),half=head*.45f;
+      PointF root=new PointF(b.X-ux*head,b.Y-uy*head);
+      neck=new PointF(b.X-ux*head*.7f,b.Y-uy*head*.7f);
+      left=new PointF(root.X-uy*half,root.Y+ux*half);right=new PointF(root.X+uy*half,root.Y-ux*half);
+      shaft=Math.Min(width,head*.5f);
+    }
+    // 클릭 표시(손가락). 100 단위 칸에 위에서 아래로 적은 좌표이고, 손끝 Tip 이 누르는 자리다.
+    public static readonly PointF Tip=new PointF(40,34);
+    public static readonly float[][] Hand={
+      new float[]{32,70},new float[]{32,40},new float[]{32,29,48,29,48,40},new float[]{48,62},new float[]{48,56,61,56,61,63},
+      new float[]{61,66},new float[]{61,60,73,60,73,67},new float[]{73,70},new float[]{73,64,85,65,85,73},new float[]{85,92},
+      new float[]{85,108,76,116,62,116},new float[]{52,116},new float[]{42,116,37,110,32,102},new float[]{17,82},
+      new float[]{12,75,20,68,27,74},new float[]{32,79}};
+    public static readonly float[][] Folds={new float[]{48,62,48,76},new float[]{61,66,61,76},new float[]{73,70,73,78}};
+    public static readonly float[][] Rays={new float[]{23,34,9,34},new float[]{28,22,18,12},new float[]{40,17,40,3},new float[]{52,22,62,12},new float[]{57,34,71,34}};
+    // 글자 크기 한 칸이 손 그림 100 단위의 몇 배인지. 굵기 단추 셋이 36 · 58 · 96 폭이 된다.
+    public static float Grain(float size){return size*.024f;}
+    public static RectangleF StampBox(PointF at,float size){float k=Grain(size);return new RectangleF(at.X-34*k,at.Y-34*k,82*k,118*k);}
+    // 표시의 테두리에서 선까지 남겨 둘 여백(그림 좌표)
+    public static float Pad(Mark mark){
+      if(mark.Kind==4||mark.Kind==7)return 0;
+      if(mark.Kind==0)return mark.Width;
+      if(mark.Kind==5)return Math.Max(Math.Max(2f,mark.Width/2f),(8+mark.Width*2.6f)*.45f);
+      return Math.Max(2f,mark.Width/2f);
+    }
+    static PointF[] Corners(RectangleF r){
+      return new PointF[]{new PointF(r.Left,r.Top),new PointF(r.Right,r.Top),new PointF(r.Right,r.Bottom),new PointF(r.Left,r.Bottom),new PointF(r.Left,r.Top)};
+    }
+    // 눈에 보이는 선을 따라가는 점들. 지우개와 고르기가 이 선에 닿았는지를 본다.
+    public static IList<PointF> Trail(Mark mark,RectangleF box){
+      if(mark.Kind==0)return mark.Points;
+      if(mark.Kind==2)return new PointF[]{mark.From,mark.To};
+      if(mark.Kind==5){
+        PointF neck,left,right;float shaft;Arrow(mark.From,mark.To,mark.Width,0,out neck,out left,out right,out shaft);
+        return new PointF[]{mark.From,mark.To,left,right,mark.To};
+      }
+      if(mark.Kind==1){
+        RectangleF r=mark.Box;PointF[] around=new PointF[49];
+        for(int i=0;i<around.Length;i++){
+          double turn=i*Math.PI/24;
+          around[i]=new PointF(r.X+r.Width/2+(float)Math.Cos(turn)*r.Width/2,r.Y+r.Height/2+(float)Math.Sin(turn)*r.Height/2);
+        }
+        return around;
+      }
+      return Corners(mark.Kind==6?mark.Box:box);
+    }
+    // a 에서 b 로 문질렀을 때 이 표시에 닿았는가. 빨리 문질러 점이 듬성듬성해도 사이를 놓치지 않는다.
+    public static bool Touches(Mark mark,RectangleF box,PointF a,PointF b,float reach){
+      // 멀리 있는 것은 네모만 보고 거른다. 긴 펜 자국이 많아도 가볍다.
+      if(Math.Max(a.X,b.X)<box.Left-reach||Math.Min(a.X,b.X)>box.Right+reach
+         ||Math.Max(a.Y,b.Y)<box.Top-reach||Math.Min(a.Y,b.Y)>box.Bottom+reach)return false;
+      bool solid=mark.Kind==3||mark.Kind==4||mark.Kind==7;
+      if(solid&&(box.Contains(a)||box.Contains(b)))return true;
+      IList<PointF> path=Trail(mark,box);float far=reach+(solid?0:mark.Width/2f);
+      if(path.Count==0)return false;
+      if(path.Count==1)return Gap(path[0],a,b)<=far;
+      for(int i=1;i<path.Count;i++)if(Gap(path[i-1],path[i],a,b)<=far)return true;
+      return false;
+    }
+    // 네모 old 를 fresh 로 늘린 모습을 새로 만든다. 늘 처음 모습에서 셈한다. 예전에는 끄는 걸음마다 바뀐 것을 또 늘려서
+    // 가로로만 늘려도 선이 자꾸 굵어졌다. 이제 선 굵기는 그대로 두고 모양만 늘린다.
+    public static Mark Stretch(Mark origin,RectangleF old,RectangleF fresh,PointF anchor){
+      if(old.Width<=1||old.Height<=1||fresh.Width<=2||fresh.Height<=2)return origin;
+      Mark mark=origin.Copy();
+      if(mark.Kind==4||mark.Kind==7){
+        // 비율이 정해진 것은 높이에 맞춰 통째로 키우고, 잡지 않은 모퉁이를 붙들어 둔다.
+        float wanted=Math.Max(8f,Math.Min(200f,mark.Size*fresh.Height/old.Height)),f=wanted/Math.Max(1f,mark.Size);
+        mark.Size=wanted;
+        mark.From=new PointF(anchor.X+(mark.From.X-anchor.X)*f,anchor.Y+(mark.From.Y-anchor.Y)*f);mark.To=mark.From;
+        return mark;
+      }
+      float pad=Pad(mark);
+      RectangleF a=new RectangleF(old.X+pad,old.Y+pad,Math.Max(0f,old.Width-pad*2),Math.Max(0f,old.Height-pad*2));
+      RectangleF b=new RectangleF(fresh.X+pad,fresh.Y+pad,Math.Max(0f,fresh.Width-pad*2),Math.Max(0f,fresh.Height-pad*2));
+      // 반듯한 가로줄 · 세로줄은 두께가 없는 쪽으로는 늘릴 것이 없다.
+      float fx=a.Width>1?b.Width/a.Width:1,fy=a.Height>1?b.Height/a.Height:1;
+      Func<PointF,PointF> map=q=>new PointF(b.X+(q.X-a.X)*fx,b.Y+(q.Y-a.Y)*fy);
+      mark.From=map(mark.From);mark.To=map(mark.To);
+      for(int i=0;i<mark.Points.Count;i++)mark.Points[i]=map(mark.Points[i]);
+      return mark;
+    }
+    public static Mark Shift(Mark origin,float dx,float dy){
+      Mark mark=origin.Copy();
+      mark.From=new PointF(mark.From.X+dx,mark.From.Y+dy);mark.To=new PointF(mark.To.X+dx,mark.To.Y+dy);
+      for(int i=0;i<mark.Points.Count;i++)mark.Points[i]=new PointF(mark.Points[i].X+dx,mark.Points[i].Y+dy);
+      return mark;
+    }
+    // 위에서 아래로 훑은 우리 창들의 층(0 덮개, 1 핀, 2 포인터 원, 3 카메라 · 녹화 표시기).
+    // 아래층 창이 위층 창보다 앞에 있으면 어긋난 것이다. 같은 층끼리는 어떤 순서든 괜찮다.
+    public static bool Tidy(IList<int> layers){
+      for(int i=1;i<layers.Count;i++)if(layers[i]>layers[i-1])return false;
+      return true;
+    }
+    // 다시 쌓을 차례(아래에서 위로). 같은 층끼리는 지금 앞뒤를 지킨다 — 사용자가 앞으로 꺼낸 핀이 뒤섞이면 안 된다.
+    public static int[] Restack(IList<int> layers){
+      List<int> order=new List<int>();
+      for(int layer=0;layer<=3;layer++)for(int i=layers.Count-1;i>=0;i--)if(layers[i]==layer)order.Add(i);
+      return order.ToArray();
     }
   }
   static class InkKit {
@@ -242,7 +385,95 @@ namespace BrowserSheriff {
     }
     // 굵기와 글자 크기를 한 손잡이로 함께 움직인다.
     public static readonly float[][] Hefts={new float[]{2,15},new float[]{5,24},new float[]{11,40}};
-    public static readonly string[] Tools={"✎","○","▁","▦","T"};
+    // 단추 글자. 자리는 Mark.Kind 와 같다. 빈 것은 PaintIcon 이 직접 그린다(글꼴에 따라 달라 보이지 않게).
+    public static readonly string[] Tools={"✎","○","▁","▦","T","","","",""};
+    // 단추를 늘어놓는 차례
+    public static readonly int[] Order={0,2,5,1,6,3,4,7,8};
+    static readonly string[] Hints={
+      "펜 (p) · 끌어서 그립니다","원 (o) · 끌어서 두릅니다","선 (l) · 끌어서 긋습니다","모자이크 (m) · 가릴 곳을 끌어 덮습니다",
+      "글자 (t) · 쓸 자리를 누릅니다 · Esc 마침","화살표 (a) · 시작에서 가리킬 곳으로 끕니다","사각형 (r) · 끌어서 두릅니다",
+      "클릭 표시 (c) · 누를 자리를 찍습니다","지우개 (e) · 문지른 표시를 통째로 지웁니다"};
+    // 그림 아래에 붙는 도구 줄의 크기. 단추 두 줄과 안내 한 줄이 들어간다.
+    public const int StripWide=392,StripTall=72;
+    // 지우개가 닿는 거리(화면 픽셀)
+    public const int Rub=9;
+    // 번호가 붙는 단추는 "c3" 처럼 딱 두 글자다. "cancel" 과 앞글자가 같아 이름부터 가려야 한다.
+    public static int Number(string act){return act.Length==2&&act[1]>='0'&&act[1]<='9'?act[1]-'0':-1;}
+    public static string Hint(string act){
+      int i=Number(act);
+      if(i>=0&&act[0]=='t'&&i<Hints.Length)return Hints[i];
+      if(i>=0&&act[0]=='c')return i==CustomIndex?"다른 색 고르기":"색 · 고른 표시가 있으면 그 색도 바뀝니다";
+      if(i>=0&&act[0]=='h')return "굵기 · 글자와 클릭 표시의 크기";
+      if(act=="pick")return "고르기 (v) · 끌어 옮기고 모퉁이로 크기 · Delete 지우기";
+      if(act=="undo")return "되돌리기 (z)";
+      if(act=="done")return "마침 (Enter · Esc) · 그린 것을 그림에 넣습니다";
+      if(act=="cancel")return "모두 지우기 · 되돌리기로 살릴 수 있습니다";
+      return "";
+    }
+    // 도구 줄 단추 자리. strip 은 그림 아래에 붙은 띠다.
+    public static List<KeyValuePair<Rectangle,string>> Layout(Rectangle strip){
+      List<KeyValuePair<Rectangle,string>> hits=new List<KeyValuePair<Rectangle,string>>();
+      int big=24,small=20,gap=3,wide=52;   // 마침 단추는 글자를 넣어 넓게 둔다
+      int x=strip.Left+4,top=strip.Top+1,low=top+big+gap;
+      hits.Add(new KeyValuePair<Rectangle,string>(new Rectangle(x,top,big,big),"pick"));x+=big+gap;
+      foreach(int kind in Order){hits.Add(new KeyValuePair<Rectangle,string>(new Rectangle(x,top,big,big),"t"+kind));x+=big+gap;}
+      x+=6;
+      hits.Add(new KeyValuePair<Rectangle,string>(new Rectangle(x,top,big,big),"undo"));x+=big+gap;
+      hits.Add(new KeyValuePair<Rectangle,string>(new Rectangle(x,top,wide,big),"done"));x+=wide+gap;
+      hits.Add(new KeyValuePair<Rectangle,string>(new Rectangle(x,top,big,big),"cancel"));
+      x=strip.Left+4;
+      for(int i=0;i<Fixed.Length+1;i++){hits.Add(new KeyValuePair<Rectangle,string>(new Rectangle(x,low,small,small),"c"+i));x+=small+gap;}
+      x+=6;
+      for(int i=0;i<Hefts.Length;i++){hits.Add(new KeyValuePair<Rectangle,string>(new Rectangle(x,low,small,small),"h"+i));x+=small+gap;}
+      return hits;
+    }
+  }
+  // InkShape 의 도형을 GDI+ 로 칠한다.
+  static class InkPaint {
+    public static void Arrow(Graphics g,Color ink,PointF from,PointF to,float width,float head){
+      PointF neck,left,right;float shaft;InkShape.Arrow(from,to,width,head,out neck,out left,out right,out shaft);
+      if(shaft<=0)return;
+      using(Pen pen=new Pen(ink,Math.Max(.5f,shaft))){pen.StartCap=LineCap.Round;pen.EndCap=LineCap.Round;g.DrawLine(pen,from,neck);}
+      using(SolidBrush fill=new SolidBrush(ink))g.FillPolygon(fill,new PointF[]{to,left,right});
+    }
+    public static void Stamp(Graphics g,PointF at,float k,Color ink){
+      Func<float,float,PointF> P=(x,y)=>new PointF(at.X+(x-InkShape.Tip.X)*k,at.Y+(y-InkShape.Tip.Y)*k);
+      Color dark=Color.FromArgb(23,23,23);
+      // 밝은 색을 골라도 흰 화면에서 보이도록 진한 바탕선을 먼저 긋는다.
+      using(Pen under=new Pen(Color.FromArgb(115,dark),9*k))using(Pen over=new Pen(ink,6*k)){
+        under.StartCap=under.EndCap=over.StartCap=over.EndCap=LineCap.Round;
+        foreach(float[] ray in InkShape.Rays)g.DrawLine(under,P(ray[0],ray[1]),P(ray[2],ray[3]));
+        foreach(float[] ray in InkShape.Rays)g.DrawLine(over,P(ray[0],ray[1]),P(ray[2],ray[3]));
+      }
+      using(GraphicsPath body=new GraphicsPath()){
+        PointF last=P(InkShape.Hand[0][0],InkShape.Hand[0][1]);
+        for(int i=1;i<InkShape.Hand.Length;i++){
+          float[] step=InkShape.Hand[i];
+          if(step.Length==2){PointF next=P(step[0],step[1]);body.AddLine(last,next);last=next;}
+          else {PointF next=P(step[4],step[5]);body.AddBezier(last,P(step[0],step[1]),P(step[2],step[3]),next);last=next;}
+        }
+        body.CloseFigure();
+        using(SolidBrush skin=new SolidBrush(Color.White))g.FillPath(skin,body);
+        using(Pen edge=new Pen(dark,5*k)){edge.LineJoin=LineJoin.Round;g.DrawPath(edge,body);}
+      }
+      using(Pen fold=new Pen(dark,3.5f*k)){
+        fold.StartCap=fold.EndCap=LineCap.Round;
+        foreach(float[] line in InkShape.Folds)g.DrawLine(fold,P(line[0],line[1]),P(line[2],line[3]));
+      }
+    }
+    // 도구 단추 그림
+    public static void Icon(Graphics g,int kind,Rectangle box,Color face){
+      if(kind==5)Arrow(g,face,new PointF(box.Left+6,box.Bottom-6),new PointF(box.Right-5,box.Top+5),2f,9f);
+      else if(kind==6)using(Pen pen=new Pen(face,2f))g.DrawRectangle(pen,box.Left+5,box.Top+7,box.Width-10,box.Height-14);
+      else if(kind==7)Stamp(g,new PointF(box.Left+box.Width/2f-1.2f,box.Top+box.Height/2f-4.2f),.165f,face);
+      else if(kind==8){
+        GraphicsState keep=g.Save();
+        g.TranslateTransform(box.Left+box.Width/2f,box.Top+box.Height/2f);g.RotateTransform(-45);
+        using(Pen pen=new Pen(face,1.6f))g.DrawRectangle(pen,-8f,-4f,16f,8f);
+        using(SolidBrush fill=new SolidBrush(face))g.FillRectangle(fill,-8f,-4f,6f,8f);
+        g.Restore(keep);
+      }
+    }
   }
   sealed class PinForm:Form {
     Bitmap source;
@@ -260,7 +491,7 @@ namespace BrowserSheriff {
     static readonly Color Deep=Color.FromArgb(16,51,41);
     public bool Through {get{return through;}}
     // 조각 위에 그리기 ------------------------------------------------------
-    bool drawing=false;int tool=0,inkIndex=0,heftIndex=1,typing=-1;
+    bool drawing=false;int tool=0,inkIndex=0,heftIndex=1;
     // 예전에는 OnKeyPress 의 KeyChar 를 이어 붙여 글자를 만들었다. 한글 IME 는 조합이 끝나기
     // 전까지 WM_CHAR 를 주지 않으므로 글자가 한 자도 들어가지 않았다. 이제 진짜 글상자를 얹는다.
     // 조합도 줄바꿈도 되돌리기도 운영체제가 해 준다.
@@ -272,96 +503,184 @@ namespace BrowserSheriff {
     bool picking=false;int chosen=-1;
     int shifting=-1;Point shiftGrab;
     int stretching=-1;int stretchCorner=-1;RectangleF stretchFrom;
+    Mark origin;                        // 끌기 시작할 때의 모습. 옮기기와 늘리기는 늘 여기서 셈한다
     int movingText=-1;Point moveGrab;PointF moveFrom;bool movedText=false;
     int sizingText=-1;Point sizeGrab;float sizeStart;
     readonly List<Mark> marks=new List<Mark>();
     Mark live;
+    int aside=-1;                       // 끌고 있는 표시. 종이에는 빼고 그 위에 따로 그린다
+    bool rubbing=false;PointF rubFrom;  // 지우개로 문지르는 중
+    Point? rubAt=null;int hover=-1;     // 지우개가 있는 자리, 마우스가 올라간 단추
+    // 되돌리기. 바꾸기 전 표시 목록을 담는다. 표시는 고칠 때마다 새로 만들므로 담아 둔 것은 바뀌지 않는다.
+    readonly List<Mark[]> past=new List<Mark[]>();
+    // 모자이크 조각은 되돌리기와 나눠 쓴다. 그리기를 새로 시작하거나 핀을 닫을 때 한꺼번에 치운다.
+    readonly List<Bitmap> tiles=new List<Bitmap>();
+    // 마지막으로 그려 넣은 그림과 그 전 그림 · 표시. 다시 그리기로 들어가면 이어서 고칠 수 있다.
+    Bitmap bakedBase,bakedFlat;Mark[] bakedMarks;
+    // 도구 줄을 붙이느라 비키거나 줄이기 전의 크기와 자리. desk 는 지금 창 아래에 붙어 있는 도구 줄의 높이다.
+    int desk=0;bool away=false;float homeZoom;Point homeCentre,homeBegun;
+    // 그리는 동안 그림과 이미 그린 표시를 한 번 그려 두는 종이. 새 획을 긋는 동안 이것을 붙이기만 한다.
+    // 예전에는 마우스가 움직일 때마다 그림을 고급 보간으로 다시 줄여 그려서 큰 핀에서 선이 늦게 따라왔다.
+    Bitmap sheet;bool stale=true;
+    // Invalidate 는 종이까지 다시 만들게 한다. 종이가 그대로인 것이 분명할 때(새 획 · 끌기 · 단추 위)만 Touch 를 쓴다.
+    new void Invalidate(){stale=true;base.Invalidate();}
+    void Touch(){base.Invalidate();}
     PointF ToImage(Point point){
       Rectangle box=Box;
       if(box.Width<=0||box.Height<=0)return PointF.Empty;
       return new PointF((point.X-box.Left)*shown.Width/(float)box.Width,
                         (point.Y-box.Top)*shown.Height/(float)box.Height);
     }
+    // 끌고 있던 것을 놓는다. 끄는 도중에 키로 지우거나 되돌리면 번호가 달라져 엉뚱한 표시를 덮어쓸 수 있다.
+    void DropGrab(){live=null;shifting=-1;stretching=-1;stretchCorner=-1;movingText=-1;sizingText=-1;rubbing=false;aside=-1;origin=null;}
+    // 그리다 만 것을 모두 비운다. 들어갈 때와 나올 때 함께 쓴다.
+    void ResetInk(){DropGrab();editing=-1;picking=false;chosen=-1;past.Clear();hover=-1;rubAt=null;}
+    void DropBaked(){if(bakedBase!=null)bakedBase.Dispose();bakedBase=null;bakedFlat=null;bakedMarks=null;}
+    void DropTiles(){foreach(Bitmap tile in tiles)tile.Dispose();tiles.Clear();}
+    void DropSheet(){if(sheet!=null)sheet.Dispose();sheet=null;stale=true;}
     void BeginDraw(){
-      if(through||folded||cropping)return;
-      drawing=true;live=null;typing=-1;editing=-1;movingText=-1;sizingText=-1;
-      picking=false;chosen=-1;shifting=-1;stretching=-1;
-      // 도구 줄과 색 줄이 모두 들어가는 폭. 색 칸이 7개가 되어 250 으로는 ⌫ 가 잘린다.
-      if(Box.Width<300)SetZoom(zoom*300f/Math.Max(1,Box.Width));
-      Focus();Flash("↖ 고르기로 다시 옮기고 지웁니다 · Ctrl 끌기로 핀 이동 · Esc 나 Enter 로 마침");Invalidate();
+      if(through||folded||cropping||drawing)return;
+      Point centre=PictureCentre;
+      ResetInk();marks.Clear();
+      // 앞서 그려 넣은 그림 그대로라면 표시를 도로 꺼내 온다. 그래야 지우개 · 고르기가 앞서 그린 것에도 듣는다.
+      Bitmap again=null;
+      if(bakedFlat!=null&&ReferenceEquals(bakedFlat,source)&&turns==0&&!flipped){try{again=new Bitmap(bakedBase);}catch{again=null;}}
+      if(again!=null){
+        Bitmap flat=source;source=bakedBase;bakedBase=null;
+        if(shown!=null)shown.Dispose();
+        shown=again;marks.AddRange(bakedMarks);
+        flat.Dispose();DropBaked();
+      }else{DropBaked();DropTiles();}
+      drawing=true;
+      // 도구 줄은 그림을 가리지 않게 그림 아래에 붙인다. 예전에는 그림 위에 겹쳐서 아래쪽 60 에는 그릴 수 없었고,
+      // 좁은 핀은 도구 줄이 들어가도록 통째로 키워 놓고 되돌리지 않았다. 화면에 다 들어가지 않을 때만
+      // 그리는 동안 조금 줄이고, 마치면 되돌린다.
+      Rectangle room=Screen.FromPoint(centre).WorkingArea;
+      float fit=Math.Min((room.Width-Edge*2)/(float)Math.Max(1,shown.Width),(room.Height-Edge*2-InkKit.StripTall)/(float)Math.Max(1,shown.Height));
+      homeZoom=zoom;homeCentre=centre;
+      zoom=Math.Min(zoom,Math.Max(.05f,fit));desk=InkKit.StripTall;
+      Refit(centre);host.PlacePins();
+      homeBegun=PictureCentre;away=true;
+      Focus();Flash("↖ 로 다시 옮기고 지웁니다 · Ctrl 끌기로 핀 이동 · Esc 마침");
     }
     void EndDraw(bool keep){
+      if(!drawing)return;
       // 나가기 전에 글상자의 글을 먼저 담는다. 이 줄이 없으면 마지막 글이 그림에 안 들어간다.
       CloseEditor(keep);
-      typing=-1;live=null;movingText=-1;sizingText=-1;
-      picking=false;chosen=-1;shifting=-1;stretching=-1;
+      DropGrab();
+      string said="";
       if(keep&&marks.Count>0){
-        Bitmap flat=Flatten();
-        if(flat!=null){
-          // 그린 것까지 그림 자체에 굽는다. 이제 복사·저장·자르기 모두 그대로 따라온다.
-          Bitmap old=source;source=flat;turns=0;flipped=false;
-          foreach(Mark mark in marks)if(mark.Tile!=null)mark.Tile.Dispose();
-          marks.Clear();drawing=false;
-          Rebuild();
-          if(old!=null)old.Dispose();
-          host.PlacePins();
-          Flash("그린 내용을 그림에 넣었습니다");
-          return;
-        }
+        // 굽지 못하면 나가지 않는다. 그대로 나가면 그린 것이 말없이 사라진다.
+        Bitmap flat=Flatten(),seen=null;
+        if(flat!=null)try{seen=new Bitmap(flat);}catch{flat.Dispose();flat=null;}
+        if(flat==null){Flash("그림에 넣지 못했습니다 · 다시 눌러 주세요");return;}
+        // 그린 것까지 그림 자체에 굽는다. 이제 복사·저장·자르기 모두 그대로 따라온다.
+        Bitmap old=source;
+        DropBaked();
+        bakedBase=shown;bakedFlat=flat;bakedMarks=marks.ToArray();
+        shown=seen;source=flat;turns=0;flipped=false;
+        if(old!=null)old.Dispose();
+        said="그린 내용을 그림에 넣었습니다";
       }
-      foreach(Mark mark in marks)if(mark.Tile!=null)mark.Tile.Dispose();
-      marks.Clear();drawing=false;Invalidate();
+      Point now=PictureCentre,centre=now;
+      if(away){
+        zoom=homeZoom;
+        // 도구 줄 자리를 내느라 비켜 있었으면 제자리로. 그 사이 끌어 옮겼으면 옮긴 자리에 둔다.
+        if(now==homeBegun)centre=homeCentre;
+      }
+      away=false;desk=0;marks.Clear();drawing=false;
+      ResetInk();DropSheet();
+      Refit(centre);
+      host.PlacePins();
+      if(said!="")Flash(said);
+    }
+    // 바꾸기 전에 지금 모습을 담아 두고(Remember), 바꾼 뒤 달라진 것이 없으면 도로 뺀다(Settle).
+    // 예전 되돌리기는 마지막에 그린 것 하나를 빼기만 해서 옮긴 것 · 지운 것 · 모두 지운 것은 되돌리지 못했다.
+    void Remember(){past.Add(marks.ToArray());if(past.Count>100)past.RemoveAt(0);}
+    void Settle(){
+      if(past.Count==0)return;
+      Mark[] last=past[past.Count-1];
+      if(last.Length!=marks.Count)return;
+      for(int i=0;i<last.Length;i++)if(!last[i].Same(marks[i]))return;
+      past.RemoveAt(past.Count-1);
+    }
+    void Undo(){
+      DropGrab();CloseEditor(true);
+      if(past.Count==0){Flash("되돌릴 것이 없습니다");return;}
+      Mark[] last=past[past.Count-1];past.RemoveAt(past.Count-1);
+      marks.Clear();marks.AddRange(last);chosen=-1;
+      Invalidate();
     }
     Bitmap Flatten(){
+      Bitmap flat=null;
       try{
-        Bitmap flat=new Bitmap(shown.Width,shown.Height);
+        flat=new Bitmap(shown.Width,shown.Height);
         using(Graphics g=Graphics.FromImage(flat)){
           g.InterpolationMode=InterpolationMode.HighQualityBicubic;
           g.DrawImage(shown,new Rectangle(0,0,shown.Width,shown.Height));
           PaintMarks(g,new Rectangle(0,0,shown.Width,shown.Height));
         }
         return flat;
-      }catch{return null;}
+      }catch{if(flat!=null)flat.Dispose();return null;}
+    }
+    // 그림과 이미 그린 표시를 담은 종이. 크기나 표시가 바뀌었을 때만 다시 만든다. 만들지 못하면 null.
+    Bitmap Paper(Rectangle box){
+      if(sheet!=null&&!stale&&sheet.Width==box.Width&&sheet.Height==box.Height)return sheet;
+      try{
+        if(sheet==null||sheet.Width!=box.Width||sheet.Height!=box.Height){
+          DropSheet();sheet=new Bitmap(box.Width,box.Height,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        }
+        using(Graphics g=Graphics.FromImage(sheet)){
+          Rectangle whole=new Rectangle(0,0,box.Width,box.Height);
+          g.Clear(Color.White);
+          g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+          g.DrawImage(shown,whole);
+          PaintMarks(g,whole);
+        }
+        stale=false;return sheet;
+      }catch{DropSheet();return null;}
     }
     // 화면에도 굽기에도 같은 코드를 쓴다. box 가 그림 전체를 어디에 그리는지를 정한다.
+    // 끌고 있는 표시(aside)와 그리는 중인 표시(live)는 PaintLoose 가 맨 위에 따로 그린다.
     void PaintMarks(Graphics g,Rectangle box){
+      // 고쳐 쓰는 중인 글상자는 진짜 글상자가 대신 보여 준다. 두 겹으로 보이면 안 된다.
+      for(int i=0;i<marks.Count;i++)if(i!=aside&&i!=editing)PaintMark(g,box,marks[i]);
+    }
+    void PaintLoose(Graphics g,Rectangle box){
+      if(aside>=0&&aside<marks.Count)PaintMark(g,box,marks[aside]);
+      if(live!=null)PaintMark(g,box,live);
+    }
+    void PaintMark(Graphics g,Rectangle box,Mark mark){
       if(shown.Width<=0||shown.Height<=0)return;
       float sx=box.Width/(float)shown.Width, sy=box.Height/(float)shown.Height;
       Func<PointF,PointF> P=p=>new PointF(box.Left+p.X*sx,box.Top+p.Y*sy);
       Func<RectangleF,RectangleF> R=r=>new RectangleF(box.Left+r.X*sx,box.Top+r.Y*sy,r.Width*sx,r.Height*sy);
       g.SmoothingMode=SmoothingMode.AntiAlias;
-      List<Mark> all=new List<Mark>(marks);
-      if(live!=null)all.Add(live);
-      foreach(Mark mark in all){
-        float thick=Math.Max(0.5f,mark.Width*sx);
-        using(Pen pen=new Pen(mark.Ink,thick)){
-          pen.StartCap=LineCap.Round;pen.EndCap=LineCap.Round;pen.LineJoin=LineJoin.Round;
-          if(mark.Kind==0){
-            if(mark.Points.Count<2)continue;
-            PointF[] path=new PointF[mark.Points.Count];
-            for(int i=0;i<path.Length;i++)path[i]=P(mark.Points[i]);
-            g.DrawLines(pen,path);
-          }
-          else if(mark.Kind==1)g.DrawEllipse(pen,R(mark.Box));
-          else if(mark.Kind==2)g.DrawLine(pen,P(mark.From),P(mark.To));
-          else if(mark.Kind==3){
-            RectangleF area=R(mark.Box);
-            if(mark.Tile!=null){
-              InterpolationMode keep=g.InterpolationMode;
-              g.InterpolationMode=InterpolationMode.NearestNeighbor;
-              g.PixelOffsetMode=PixelOffsetMode.Half;
-              g.DrawImage(mark.Tile,area);
-              g.InterpolationMode=keep;
-            } else {
-              using(SolidBrush wash=new SolidBrush(Color.FromArgb(140,128,128,128)))g.FillRectangle(wash,area);
-              g.DrawRectangle(pen,area.X,area.Y,area.Width,area.Height);
-            }
-          }
-          else if(mark.Kind==4){
-            if(mark.Text.Length==0)continue;
-            // 고쳐 쓰는 중인 글상자는 진짜 글상자가 대신 보여 준다. 두 겹으로 보이면 안 된다.
-            if(editing>=0&&editing<marks.Count&&object.ReferenceEquals(mark,marks[editing]))continue;
-            PaintText(g,mark,P(mark.From),sx);
+      if(mark.Kind==5){InkPaint.Arrow(g,mark.Ink,P(mark.From),P(mark.To),mark.Width*sx,(8+mark.Width*2.6f)*sx);return;}
+      if(mark.Kind==7){InkPaint.Stamp(g,P(mark.From),InkShape.Grain(mark.Size)*sx,mark.Ink);return;}
+      if(mark.Kind==4){if(mark.Text.Length>0)PaintText(g,mark,P(mark.From),sx);return;}
+      using(Pen pen=new Pen(mark.Ink,Math.Max(0.5f,mark.Width*sx))){
+        pen.StartCap=LineCap.Round;pen.EndCap=LineCap.Round;pen.LineJoin=LineJoin.Round;
+        if(mark.Kind==0){
+          if(mark.Points.Count<2)return;
+          PointF[] path=new PointF[mark.Points.Count];
+          for(int i=0;i<path.Length;i++)path[i]=P(mark.Points[i]);
+          g.DrawLines(pen,path);
+        }
+        else if(mark.Kind==1)g.DrawEllipse(pen,R(mark.Box));
+        else if(mark.Kind==2)g.DrawLine(pen,P(mark.From),P(mark.To));
+        else if(mark.Kind==6){RectangleF area=R(mark.Box);g.DrawRectangle(pen,area.X,area.Y,area.Width,area.Height);}
+        else if(mark.Kind==3){
+          RectangleF area=R(mark.Box);
+          if(mark.Tile!=null){
+            InterpolationMode keep=g.InterpolationMode;PixelOffsetMode offset=g.PixelOffsetMode;
+            g.InterpolationMode=InterpolationMode.NearestNeighbor;
+            g.PixelOffsetMode=PixelOffsetMode.Half;
+            g.DrawImage(mark.Tile,area);
+            g.InterpolationMode=keep;g.PixelOffsetMode=offset;
+          } else {
+            using(SolidBrush wash=new SolidBrush(Color.FromArgb(140,128,128,128)))g.FillRectangle(wash,area);
+            g.DrawRectangle(pen,area.X,area.Y,area.Width,area.Height);
           }
         }
       }
@@ -426,6 +745,8 @@ namespace BrowserSheriff {
     // 표시 하나가 그림 안에서 차지하는 네모. 고르고 옮기고 크기를 바꾸는 바탕이다.
     RectangleF MarkBox(Mark mark){
       if(mark.Kind==4)return TextBoxOf(mark);
+      if(mark.Kind==7)return InkShape.StampBox(mark.From,mark.Size);
+      float pad=InkShape.Pad(mark);
       if(mark.Kind==0){
         if(mark.Points.Count==0)return RectangleF.Empty;
         float lx=mark.Points[0].X,rx=lx,ty=mark.Points[0].Y,by=ty;
@@ -433,17 +754,29 @@ namespace BrowserSheriff {
           if(q.X<lx)lx=q.X; if(q.X>rx)rx=q.X;
           if(q.Y<ty)ty=q.Y; if(q.Y>by)by=q.Y;
         }
-        RectangleF r=new RectangleF(lx,ty,rx-lx,by-ty);r.Inflate(mark.Width,mark.Width);return r;
+        RectangleF r=new RectangleF(lx,ty,rx-lx,by-ty);r.Inflate(pad,pad);return r;
       }
-      RectangleF box=mark.Box;box.Inflate(Math.Max(2f,mark.Width/2f),Math.Max(2f,mark.Width/2f));return box;
+      RectangleF box=mark.Box;box.Inflate(pad,pad);return box;
     }
+    // 화면의 1픽셀이 그림에서 얼마인가
+    float Grain {get{return shown.Width/(float)Math.Max(1,Box.Width);}}
+    // 눈에 보이는 선에 닿은 것을 먼저 고른다. 없으면 네모가 가장 작은 것. 예전에는 네모만 봐서
+    // 큰 원이나 비스듬한 선이 그 안의 작은 표시를 가로막았다.
     int MarkHit(Point point){
-      PointF here=ToImage(point);
+      PointF here=ToImage(point);float reach=6*Grain,least=float.MaxValue;int best=-1;
       for(int i=marks.Count-1;i>=0;i--){
-        RectangleF r=MarkBox(marks[i]);r.Inflate(6,6);
-        if(r.Contains(here))return i;
+        RectangleF r=MarkBox(marks[i]);
+        if(InkShape.Touches(marks[i],r,here,here,reach))return i;
+        float size=r.Width*r.Height;r.Inflate(reach,reach);
+        if(size<least&&r.Contains(here)){best=i;least=size;}
       }
-      return -1;
+      return best;
+    }
+    // 지우개. a 에서 b 로 문지른 길에 닿은 표시를 모두 지운다.
+    void Rub(PointF a,PointF b){
+      float reach=InkKit.Rub*Grain;
+      int gone=marks.RemoveAll(mark=>InkShape.Touches(mark,MarkBox(mark),a,b,reach));
+      if(gone>0)Invalidate();else Touch();
     }
     Rectangle ChosenFrame(){
       if(chosen<0||chosen>=marks.Count)return Rectangle.Empty;
@@ -469,33 +802,14 @@ namespace BrowserSheriff {
     }
     void DropChosen(){
       if(chosen<0||chosen>=marks.Count)return;
-      Mark gone=marks[chosen];if(gone.Tile!=null)gone.Tile.Dispose();
-      marks.RemoveAt(chosen);chosen=-1;
+      int index=chosen;
+      DropGrab();Remember();marks.RemoveAt(index);chosen=-1;
       Flash("고른 것을 지웠습니다");Invalidate();
-    }
-    void ShiftMark(int index,float dx,float dy){
-      if(index<0||index>=marks.Count)return;
-      Mark m=marks[index];
-      m.From=new PointF(m.From.X+dx,m.From.Y+dy);
-      m.To=new PointF(m.To.X+dx,m.To.Y+dy);
-      for(int i=0;i<m.Points.Count;i++)m.Points[i]=new PointF(m.Points[i].X+dx,m.Points[i].Y+dy);
-    }
-    // 네모를 새로 정해 그 안에 맞춰 늘린다.
-    void StretchMark(int index,RectangleF old,RectangleF fresh){
-      if(index<0||index>=marks.Count||old.Width<1||old.Height<1||fresh.Width<2||fresh.Height<2)return;
-      float fx=fresh.Width/old.Width, fy=fresh.Height/old.Height;
-      Mark m=marks[index];
-      Func<PointF,PointF> map=q=>new PointF(fresh.X+(q.X-old.X)*fx,fresh.Y+(q.Y-old.Y)*fy);
-      m.From=map(m.From);m.To=map(m.To);
-      for(int i=0;i<m.Points.Count;i++)m.Points[i]=map(m.Points[i]);
-      if(m.Kind==4)m.Size=Math.Max(8f,Math.Min(200f,m.Size*fy));
-      else m.Width=Math.Max(1f,Math.Min(60f,m.Width*Math.Max(fx,fy)));
     }
     // 모자이크는 그 자리 픽셀로 미리 만들어 둔 조각이다. 옮기거나 늘렸으면 다시 만든다.
     void RemakeTile(int index){
       if(index<0||index>=marks.Count||marks[index].Kind!=3)return;
-      if(marks[index].Tile!=null)marks[index].Tile.Dispose();
-      marks[index].Tile=MosaicTile(marks[index].Box);
+      Mark mark=marks[index].Copy();mark.Tile=MosaicTile(mark.Box);marks[index]=mark;
       Invalidate();
     }
     int TextHit(Point point){
@@ -543,7 +857,7 @@ namespace BrowserSheriff {
       RichTextBox gone=editor;editor=null;editing=-1;
       Controls.Remove(gone);gone.Dispose();
       if(index>=0&&index<marks.Count)marks.RemoveAt(index);
-      Focus();Flash("글상자를 지웠습니다");Invalidate();
+      Settle();Focus();Flash("글상자를 지웠습니다");Invalidate();
     }
     // 글상자에서 고른 부분이 있으면 그 부분만, 없으면 글 전체의 색을 바꾼다.
     void PaintSelection(Color colour){
@@ -567,13 +881,17 @@ namespace BrowserSheriff {
         if(pick.ShowDialog(this)!=DialogResult.OK)return;
         InkKit.Custom=pick.Color;
         inkIndex=InkKit.CustomIndex;
-        PaintSelection(pick.Color);
+        Recolour(pick.Color);
       }
       Invalidate();
     }
-    void OpenEditor(int index){
+    // fresh 는 방금 만든 글상자. 만들기 전 모습은 이미 담아 두었다.
+    void OpenEditor(int index,bool fresh=false){
       if(index<0||index>=marks.Count||marks[index].Kind!=4)return;
       CloseEditor(true);
+      if(index>=marks.Count||marks[index].Kind!=4)return;
+      if(!fresh)Remember();
+      marks[index]=marks[index].Copy();
       editing=index;
       Rectangle box=Box;
       float sx=box.Width/(float)Math.Max(shown.Width,1), sy=box.Height/(float)Math.Max(shown.Height,1);
@@ -618,7 +936,10 @@ namespace BrowserSheriff {
       }
       editor.Select(keepStart,keepLen);
       if(keepLen==0&&pendingInk!=Color.Empty)editor.SelectionColor=pendingInk;
-      marks[editing].Tints=picked;
+      // 모두 글 색 그대로면 비워 둔다. 열어 보기만 한 글상자가 ‘바뀐 것’ 으로 잡히지 않는다.
+      int plain=marks[editing].Ink.ToArgb();bool mixed=false;
+      foreach(Color colour in picked)if(colour.ToArgb()!=plain)mixed=true;
+      marks[editing].Tints=mixed?picked:new List<Color>();
       harvesting=false;
     }
     void EditorGrew(){
@@ -631,7 +952,7 @@ namespace BrowserSheriff {
       editor.Size=new Size(Math.Max((int)size.Width+10,48),Math.Max((int)size.Height,16));
       editor.BackColor=BackdropAt(editor.Bounds);
       marks[editing].From=new PointF((editor.Left-box.Left)/Math.Max(sx,0.0001f),(editor.Top-box.Top)/Math.Max(sy,0.0001f));
-      Invalidate();
+      Touch();
     }
     void CloseEditor(bool keep){
       if(editor==null)return;
@@ -643,7 +964,7 @@ namespace BrowserSheriff {
         if(keep&&body.Trim().Length>0)marks[index].Text=body;
         else marks.RemoveAt(index);
       }
-      Focus();Invalidate();
+      Settle();Focus();Invalidate();
     }
     void SetTextSize(int index,float wanted){
       if(index<0||index>=marks.Count)return;
@@ -657,12 +978,14 @@ namespace BrowserSheriff {
     }
     void MoveText(int index,PointF place){
       if(index<0||index>=marks.Count)return;
-      marks[index].From=place;
       if(editing==index){
+        marks[index].From=place;
         Rectangle box=Box;
         float sx=box.Width/(float)Math.Max(shown.Width,1), sy=box.Height/(float)Math.Max(shown.Height,1);
         textTop=new Point((int)(box.Left+place.X*sx),(int)(box.Top+place.Y*sy));
         EditorGrew();
+      } else {
+        Mark mark=marks[index].Copy();mark.From=place;marks[index]=mark;
       }
       Invalidate();
     }
@@ -679,78 +1002,120 @@ namespace BrowserSheriff {
             g.InterpolationMode=InterpolationMode.HighQualityBicubic;
             g.DrawImage(piece,0,0,w,h);
           }
-          return small;
+          tiles.Add(small);return small;
         }
       }catch{return null;}
     }
-    // 그리기 도구 줄. 아래 두 줄에 붙인다.
-    List<KeyValuePair<Rectangle,string>> InkHits(){
-      Rectangle box=Box;
-      List<KeyValuePair<Rectangle,string>> out_=new List<KeyValuePair<Rectangle,string>>();
-      int big=24,small=20,gap=3,wide=52;   // 마침 단추는 글자를 넣어 넓게 둔다
-      int x=box.Left+4,top=box.Bottom-4-small-gap-big;
-      out_.Add(new KeyValuePair<Rectangle,string>(new Rectangle(x,top,big,big),"pick"));x+=big+gap;
-      for(int i=0;i<InkKit.Tools.Length;i++){out_.Add(new KeyValuePair<Rectangle,string>(new Rectangle(x,top,big,big),"t"+i));x+=big+gap;}
-      x+=6;
-      out_.Add(new KeyValuePair<Rectangle,string>(new Rectangle(x,top,big,big),"undo"));x+=big+gap;
-      out_.Add(new KeyValuePair<Rectangle,string>(new Rectangle(x,top,wide,big),"done"));x+=wide+gap;
-      out_.Add(new KeyValuePair<Rectangle,string>(new Rectangle(x,top,big,big),"cancel"));
-      x=box.Left+4;int low=box.Bottom-4-small;
-      for(int i=0;i<InkKit.Inks.Length;i++){out_.Add(new KeyValuePair<Rectangle,string>(new Rectangle(x,low,small,small),"c"+i));x+=small+gap;}
-      x+=6;
-      for(int i=0;i<InkKit.Hefts.Length;i++){out_.Add(new KeyValuePair<Rectangle,string>(new Rectangle(x,low,small,small),"h"+i));x+=small+gap;}
-      return out_;
-    }
+    // 그리기 도구 줄. 그림 아래에 붙은 띠 안에 두 줄로 놓는다.
+    Rectangle Strip {get{return new Rectangle(Edge,ClientSize.Height-Edge-(InkKit.StripTall-3),Math.Max(1,ClientSize.Width-Edge*2),InkKit.StripTall-3);}}
+    List<KeyValuePair<Rectangle,string>> InkHits(){return InkKit.Layout(Strip);}
     void InkTap(string act){
-      if(act=="undo"){if(marks.Count>0){Mark last=marks[marks.Count-1];if(last.Tile!=null)last.Tile.Dispose();marks.RemoveAt(marks.Count-1);}}
-      else if(act=="done"){EndDraw(true);return;}
-      else if(act=="pick"){
-        picking=true;chosen=-1;CloseEditor(true);
-        Flash("그린 것을 눌러 고르고 · 끌어 옮기고 · 모퉁이로 크기 · Delete 로 지웁니다");Invalidate();return;
+      DropGrab();
+      if(act=="undo"){Undo();return;}
+      if(act=="done"){EndDraw(true);return;}
+      if(act=="pick"){CloseEditor(true);picking=true;chosen=-1;rubAt=null;note="";Invalidate();return;}
+      if(act=="cancel"){                         // 모두 지우기. 그리기에서 나가지는 않는다.
+        CloseEditor(true);
+        Flash(marks.Count==0?"지울 표시가 없습니다":"모두 지웠습니다 · ↶ 로 되돌릴 수 있습니다");
+        Remember();marks.Clear();chosen=-1;Settle();Invalidate();return;
       }
-      else if(act=="cancel"){                    // 모두 지우기. 그리기에서 나가지는 않는다.
-        foreach(Mark mark in marks)if(mark.Tile!=null)mark.Tile.Dispose();
-        marks.Clear();live=null;typing=-1;Flash("그린 것을 모두 지웠습니다");Invalidate();return;
+      int i=InkKit.Number(act);
+      if(i<0)return;
+      // 도구를 바꾸면 앞선 안내를 걷어 새 도구의 쓰는 법이 바로 보이게 한다.
+      if(act[0]=='t'&&i<InkKit.Tools.Length){CloseEditor(true);tool=i;picking=false;chosen=-1;rubAt=null;note="";}
+      else if(act[0]=='c'&&i<InkKit.Inks.Length){
+        inkIndex=i;
+        if(i==InkKit.CustomIndex){OpenPalette();return;}
+        Recolour(InkKit.Inks[i]);
       }
-      else {
-        int i=act.Length==2&&act[1]>='0'&&act[1]<='9'?act[1]-'0':-1;
-        if(i<0)return;
-        if(act[0]=='t'&&i<InkKit.Tools.Length){tool=i;picking=false;chosen=-1;}
-        else if(act[0]=='c'&&i<InkKit.Inks.Length){
-          inkIndex=i;
-          if(i==InkKit.CustomIndex){OpenPalette();return;}
-          PaintSelection(InkKit.Inks[i]);
-        }
-        else if(act[0]=='h'&&i<InkKit.Hefts.Length)heftIndex=i;
-        else return;
-      }
+      else if(act[0]=='h'&&i<InkKit.Hefts.Length){heftIndex=i;Reheft(InkKit.Hefts[i]);}
+      else return;
       Invalidate();
+    }
+    // 글을 쓰는 중이면 글자색을, ↖ 로 고른 표시가 있으면 그 표시의 색을 바꾼다.
+    void Recolour(Color colour){
+      if(editor!=null){PaintSelection(colour);return;}
+      if(!picking||chosen<0||chosen>=marks.Count||marks[chosen].Kind==3)return;
+      Remember();
+      Mark mark=marks[chosen].Copy();mark.Ink=colour;mark.Tints.Clear();marks[chosen]=mark;
+      Settle();Invalidate();
+    }
+    void Reheft(float[] heft){
+      if(editor!=null&&editing>=0){SetTextSize(editing,heft[1]);return;}
+      if(!picking||chosen<0||chosen>=marks.Count)return;
+      Remember();
+      Mark mark=marks[chosen].Copy();mark.Width=heft[0];mark.Size=heft[1];marks[chosen]=mark;
+      Settle();Invalidate();
     }
     void InkBegin(Point point){
       PointF here=ToImage(point);
+      if(tool==8){
+        if(marks.Count==0)Flash("지울 표시가 없습니다");
+        Remember();rubbing=true;rubFrom=here;Rub(here,here);return;
+      }
       float[] heft=InkKit.Hefts[Math.Min(heftIndex,InkKit.Hefts.Length-1)];
       Mark mark=new Mark{Kind=tool,Ink=InkKit.Inks[Math.Min(inkIndex,InkKit.Inks.Length-1)],
                          Width=heft[0],Size=heft[1],From=here,To=here};
       if(tool==0)mark.Points.Add(here);
-      if(tool==4){marks.Add(mark);typing=marks.Count-1;Flash("글자를 입력하고 Enter");Invalidate();return;}
-      live=mark;Invalidate();
+      if(tool==4){
+        // 누른 자리에 바로 글상자를 연다. 예전에는 빈 표시만 만들고 상자를 열지 않아 한 번 더 눌러야 했다.
+        Remember();marks.Add(mark);OpenEditor(marks.Count-1,true);
+        Flash("Enter 줄바꿈 · Esc 마침 · 글을 끌면 옮기고 모서리를 끌면 크기");return;
+      }
+      live=mark;Touch();
     }
     void InkMove(Point point){
-      if(live==null)return;
       PointF here=ToImage(point);
-      if(live.Kind==0)live.Points.Add(here);else live.To=here;
-      Invalidate();
+      if(rubbing){PointF last=rubFrom;rubFrom=here;Rub(last,here);return;}
+      if(live==null)return;
+      if(live.Kind==0){
+        // 제자리에서 떨리는 점은 담지 않는다. 자국은 같고 점이 줄어 가볍다.
+        PointF last=live.Points[live.Points.Count-1];float step=Grain;
+        if((here.X-last.X)*(here.X-last.X)+(here.Y-last.Y)*(here.Y-last.Y)<step*step)return;
+        live.Points.Add(here);
+      }
+      else if(live.Kind==7)live.From=live.To=here;
+      else live.To=here;
+      Touch();
     }
     void InkFinish(){
+      if(rubbing){rubbing=false;Settle();return;}
       if(live==null)return;
       Mark mark=live;live=null;
       if(mark.Kind==3)mark.Tile=MosaicTile(mark.Box);
-      bool enough=mark.Kind==0?mark.Points.Count>1:(mark.Box.Width>3||mark.Box.Height>3);
-      if(enough)marks.Add(mark);else if(mark.Tile!=null)mark.Tile.Dispose();
+      bool enough=mark.Kind==0?mark.Points.Count>1:mark.Kind==7||mark.Box.Width>3||mark.Box.Height>3;
+      if(enough){Remember();marks.Add(mark);}
       Invalidate();
     }
+    // 마우스에서 손을 뗐다. tap 이 거짓이면 뗀 것을 놓친 경우(Alt+Tab 등)라 글상자를 열지 않는다.
+    void EndGrab(bool tap){
+      if(dragging){dragging=false;return;}
+      if(stretching>=0){
+        int which=stretching;DropGrab();RemakeTile(which);Settle();Invalidate();return;
+      }
+      if(shifting>=0){
+        int which=shifting;bool moved=movedText;DropGrab();
+        if(moved)RemakeTile(which);
+        Settle();Invalidate();
+        // 글상자는 제자리에서 떼면 고쳐 쓰기로 들어간다. 옮긴 뒤에 열리면 안 된다.
+        if(tap&&!moved&&which<marks.Count&&marks[which].Kind==4)OpenEditor(which);
+        return;
+      }
+      if(sizingText>=0){sizingText=-1;return;}
+      if(movingText>=0){
+        int which=movingText;bool moved=movedText;movingText=-1;
+        // 제자리에서 뗐으면 옮긴 것이 아니라 고쳐 쓰겠다는 뜻이다.
+        if(editing!=which){
+          if(!moved&&which<marks.Count&&marks[which].From!=moveFrom)MoveText(which,moveFrom);
+          Settle();
+          if(tap&&!moved)OpenEditor(which);
+        }
+        return;
+      }
+      InkFinish();
+    }
     void PaintInk(Graphics g){
-      Rectangle box=Box;
+      g.SmoothingMode=SmoothingMode.AntiAlias;
       // 고쳐 쓰는 중인 글상자에는 테두리와 크기 손잡이를 보여 준다.
       if(editor==null&&chosen>=0&&chosen<marks.Count){
         Rectangle frame=ChosenFrame();
@@ -777,33 +1142,48 @@ namespace BrowserSheriff {
           using(SolidBrush ink=new SolidBrush(Color.White))g.DrawString("✕",tiny,ink,drop,centre);
         }
       }
-      Rectangle strip=new Rectangle(box.Left,box.Bottom-60,box.Width,60);
-      using(SolidBrush back=new SolidBrush(Color.FromArgb(150,0,0,0)))g.FillRectangle(back,strip);
-      StringFormat middle=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center};
-      using(Font face=new Font("Malgun Gothic",10,FontStyle.Bold))
-      using(Font small2=new Font("Malgun Gothic",8,FontStyle.Bold))
-      foreach(KeyValuePair<Rectangle,string> hit in InkHits()){
+      if(rubAt.HasValue){
+        Rectangle ring=new Rectangle(rubAt.Value.X-InkKit.Rub,rubAt.Value.Y-InkKit.Rub,InkKit.Rub*2,InkKit.Rub*2);
+        using(SolidBrush wash=new SolidBrush(Color.FromArgb(140,255,255,255)))g.FillEllipse(wash,ring);
+        using(Pen edge=new Pen(Deep,1.5f))g.DrawEllipse(edge,ring);
+      }
+      Rectangle strip=Strip;
+      using(SolidBrush back=new SolidBrush(Color.FromArgb(13,36,28)))g.FillRectangle(back,strip);
+      List<KeyValuePair<Rectangle,string>> hits=InkHits();
+      using(StringFormat middle=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap})
+      using(Font face=new Font("Malgun Gothic",13,FontStyle.Bold,GraphicsUnit.Pixel))
+      using(Font small2=new Font("Malgun Gothic",11,FontStyle.Bold,GraphicsUnit.Pixel))
+      for(int n=0;n<hits.Count;n++){
         // 이름부터 가린다. "cancel" 은 c 로 시작해서 색 칩 "c0" 과 앞글자가 같다. 예전에는
         // 앞글자를 먼저 봐서 'a'-'0' = 49 를 색 번호로 읽었고, Inks[49] 에서 그리기를 켜는
         // 순간 바로 예외가 났다. 번호가 붙는 단추는 "c3" 처럼 딱 두 글자라는 점으로 가린다.
-        string act=hit.Value;bool on=false,isColor=false;string glyph="";Color back=Color.FromArgb(40,255,255,255),face2=Color.White;
-        int i=act.Length==2&&act[1]>='0'&&act[1]<='9'?act[1]-'0':-1;
-        if(act=="undo")glyph="↶";
+        Rectangle spot=hits[n].Key;string act=hits[n].Value;
+        bool on=false,isColor=false;int icon=-1;string glyph="";
+        Color back=Color.FromArgb(n==hover?82:40,255,255,255),face2=Color.White;
+        int i=InkKit.Number(act);
+        if(act=="undo"){glyph="↶";if(past.Count==0)face2=Color.FromArgb(90,255,255,255);}
         else if(act=="pick"){glyph="↖";on=picking;}
         else if(act=="done"){glyph="✓ 마침";back=Lime;face2=Deep;}
         else if(act=="cancel")glyph="⌫";
-        else if(i>=0&&act[0]=='t'&&i<InkKit.Tools.Length){on=!picking&&tool==i;glyph=InkKit.Tools[i];}
+        else if(i>=0&&act[0]=='t'&&i<InkKit.Tools.Length){on=!picking&&tool==i;glyph=InkKit.Tools[i];if(glyph.Length==0)icon=i;}
         else if(i>=0&&act[0]=='c'&&i<InkKit.Inks.Length){back=InkKit.Inks[i];on=inkIndex==i;isColor=true;}
         else if(i>=0&&act[0]=='h'&&i<InkKit.Hefts.Length){on=heftIndex==i;glyph=new string[]{"·","•","●"}[i];}
         else continue;
         // 색 칩은 색 자체가 보여야 한다. 고른 표시는 테두리로만 한다.
-        using(SolidBrush chip=new SolidBrush((isColor||!on)?back:Lime))g.FillRectangle(chip,hit.Key);
+        using(SolidBrush chip=new SolidBrush((isColor||!on)?back:Lime))g.FillRectangle(chip,spot);
         if(on){
-          if(isColor)using(Pen inner=new Pen(Color.White,2f))g.DrawRectangle(inner,Rectangle.Inflate(hit.Key,-3,-3));
-          using(Pen edge=new Pen(Deep,1.5f))g.DrawRectangle(edge,hit.Key);
+          if(isColor)using(Pen inner=new Pen(Color.White,2f))g.DrawRectangle(inner,Rectangle.Inflate(spot,-3,-3));
+          using(Pen edge=new Pen(Deep,1.5f))g.DrawRectangle(edge,spot);
         }
-        if(glyph.Length>0)using(SolidBrush ink=new SolidBrush(on?Deep:face2))g.DrawString(glyph,glyph.Length>2?small2:face,ink,hit.Key,middle);
+        if(icon>=0)InkPaint.Icon(g,icon,spot,on?Deep:face2);
+        if(glyph.Length>0)using(SolidBrush ink=new SolidBrush(on?Deep:face2))g.DrawString(glyph,glyph.Length>2?small2:face,ink,spot,middle);
       }
+      // 맨 아랫줄 안내: 올려 둔 단추 > 방금 한 일 > 지금 도구. 그림 위에 글을 띄우지 않는다.
+      string text=hover>=0&&hover<hits.Count?InkKit.Hint(hits[hover].Value):note.Length>0?note:InkKit.Hint(picking?"pick":"t"+tool);
+      using(StringFormat line=new StringFormat{Trimming=StringTrimming.EllipsisCharacter,LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap})
+      using(Font tiny=new Font("Malgun Gothic",11,FontStyle.Regular,GraphicsUnit.Pixel))
+      using(SolidBrush ink=new SolidBrush(Color.FromArgb(235,255,255,255)))
+        g.DrawString(text,tiny,ink,new RectangleF(strip.Left+3,strip.Top+50,strip.Width-6,18),line);
     }
     public PinForm(Bitmap image,Presenter owner,Point centre){
       source=image;host=owner;
@@ -815,7 +1195,18 @@ namespace BrowserSheriff {
       Natural=new Rectangle(centre.X-Natural.Width/2,centre.Y-Natural.Height/2,Natural.Width,Natural.Height);
       Clamp();Bounds=Natural;
     }
-    Rectangle Box {get{return new Rectangle(Edge,Edge,Math.Max(1,ClientSize.Width-Edge*2),Math.Max(1,ClientSize.Height-Edge*2));}}
+    // 그림이 놓이는 네모. 그리는 동안에는 그림 아래에 도구 줄이 붙으므로 창보다 작다.
+    Rectangle Box {
+      get{
+        int wide=Math.Max(1,ClientSize.Width-Edge*2),tall=Math.Max(1,ClientSize.Height-Edge*2);
+        if(desk<=0)return new Rectangle(Edge,Edge,wide,tall);
+        int pic=Math.Min(wide,PictureSize.Width);
+        return new Rectangle(Edge+(wide-pic)/2,Edge,pic,Math.Max(1,tall-desk));
+      }
+    }
+    // 그림이 화면에서 차지하는 크기와 가운데. 도구 줄은 셈에 넣지 않는다.
+    Size PictureSize {get{return new Size(Math.Max(40,(int)Math.Round(shown.Width*zoom)),Math.Max(40,(int)Math.Round(shown.Height*zoom)));}}
+    Point PictureCentre {get{return new Point(Natural.X+Natural.Width/2,Natural.Y+(Natural.Height-desk)/2);}}
     string[] Glyphs {get{return cropping?CropTools:Tools;}}
     void Rebuild(){
       Bitmap made=new Bitmap(source);
@@ -827,12 +1218,18 @@ namespace BrowserSheriff {
       shown=made;
       Refit();
     }
-    void Refit(){
-      int w=folded?220:Math.Max(40,(int)Math.Round(shown.Width*zoom))+Edge*2;
-      int h=folded?32:Math.Max(40,(int)Math.Round(shown.Height*zoom))+Edge*2;
-      int cx=Natural.Width==0?0:Natural.X+Natural.Width/2,cy=Natural.Height==0?0:Natural.Y+Natural.Height/2;
-      Natural=new Rectangle(cx-w/2,cy-h/2,w,h);
-      Clamp();Invalidate();
+    void Refit(Point? centre=null){
+      Point middle=centre??PictureCentre;Size pic=PictureSize;
+      int w=folded?220:Math.Max(pic.Width,desk>0?InkKit.StripWide:0)+Edge*2;
+      int h=(folded?32:pic.Height+Edge*2)+desk;
+      Natural=new Rectangle(middle.X-w/2,middle.Y-(h-desk)/2,w,h);
+      // 그리는 동안에는 도구 줄까지 다 보여야 한다. 그림이 있는 모니터 안으로 들인다.
+      if(desk>0)Natural=Inside(Natural,Screen.FromPoint(middle).WorkingArea);else Clamp();
+      Invalidate();
+    }
+    static Rectangle Inside(Rectangle box,Rectangle room){
+      return new Rectangle(Math.Max(room.Left,Math.Min(box.X,room.Right-box.Width)),
+                           Math.Max(room.Top,Math.Min(box.Y,room.Bottom-box.Height)),box.Width,box.Height);
     }
     // 핀이 화면 밖으로 완전히 나가면 다시 잡을 수 없다. 늘 일부는 보이게 끌어 둔다.
     // 어느 모니터든 작업 영역에 일부가 보이면 그대로 둔다. 한 모니터 안에만 가두면 모니터 사이 가장자리에
@@ -886,13 +1283,32 @@ namespace BrowserSheriff {
       if(folded){
         using(SolidBrush back=new SolidBrush(Color.FromArgb(235,Deep)))e.Graphics.FillRectangle(back,box);
         using(SolidBrush ink=new SolidBrush(Color.White))
-          e.Graphics.DrawString("▣ 접은 핀 · 두 번 눌러 펼치기",new Font("Malgun Gothic",9,FontStyle.Bold),ink,box.X+8,box.Y+7);
+        using(Font face=new Font("Malgun Gothic",9,FontStyle.Bold))
+          e.Graphics.DrawString("▣ 접은 핀 · 두 번 눌러 펼치기",face,ink,box.X+8,box.Y+7);
       } else {
-        e.Graphics.InterpolationMode=InterpolationMode.HighQualityBicubic;
-        e.Graphics.DrawImage(shown,box);
-        PaintMarks(e.Graphics,box);
+        Bitmap paper=drawing?Paper(box):null;
+        if(paper!=null){
+          // 크기가 같으므로 보간 없이 그대로 옮긴다.
+          e.Graphics.InterpolationMode=InterpolationMode.NearestNeighbor;e.Graphics.CompositingMode=CompositingMode.SourceCopy;
+          e.Graphics.DrawImage(paper,box,0,0,paper.Width,paper.Height,GraphicsUnit.Pixel);
+          e.Graphics.CompositingMode=CompositingMode.SourceOver;e.Graphics.InterpolationMode=InterpolationMode.HighQualityBicubic;
+        } else {
+          e.Graphics.InterpolationMode=InterpolationMode.HighQualityBicubic;
+          e.Graphics.DrawImage(shown,box);
+          if(drawing)PaintMarks(e.Graphics,box);
+        }
+        if(drawing){
+          e.Graphics.SetClip(box);PaintLoose(e.Graphics,box);e.Graphics.ResetClip();
+          // 그림이 도구 줄보다 좁으면 양옆이 남는다. 도구 줄과 같은 색으로 메워 한 덩어리로 보이게 한다.
+          using(SolidBrush side=new SolidBrush(Color.FromArgb(13,36,28))){
+            e.Graphics.FillRectangle(side,0,0,box.Left-Edge,ClientSize.Height);
+            e.Graphics.FillRectangle(side,box.Right+Edge,0,ClientSize.Width-box.Right-Edge,ClientSize.Height);
+            e.Graphics.FillRectangle(side,0,box.Bottom+Edge,ClientSize.Width,ClientSize.Height-box.Bottom-Edge);
+          }
+          using(Pen edge=new Pen(Lime,Edge))e.Graphics.DrawRectangle(edge,box.Left-2,box.Top-2,box.Width+3,box.Height+3);
+          PaintInk(e.Graphics);return;
+        }
         if(cropping)PaintCrop(e.Graphics,box);
-        if(drawing)PaintInk(e.Graphics);
       }
       // 클릭 통과 중인 핀은 눌러도 반응하지 않는다. 테두리 색으로 그 사실을 계속 보여 준다.
       Color border=cropping?Lime:(through?Color.FromArgb(243,181,64):Lime);
@@ -963,37 +1379,57 @@ namespace BrowserSheriff {
       }
     }
     protected override void OnMouseEnter(EventArgs e){hovering=true;Invalidate();base.OnMouseEnter(e);}
-    protected override void OnMouseLeave(EventArgs e){hovering=false;Invalidate();base.OnMouseLeave(e);}
+    protected override void OnMouseLeave(EventArgs e){hovering=false;hover=-1;rubAt=null;Invalidate();base.OnMouseLeave(e);}
+    // 단추 위면 그 단추의 이름을, 지우개면 닿는 크기를 보여 준다. 달라질 때만 다시 그린다.
+    void Hover(Point place){
+      int over=-1;List<KeyValuePair<Rectangle,string>> hits=InkHits();
+      for(int i=0;i<hits.Count;i++)if(hits[i].Key.Contains(place))over=i;
+      Point? mark=tool==8&&!picking&&Box.Contains(place)?place:(Point?)null;
+      if(over==hover&&mark==rubAt)return;
+      hover=over;rubAt=mark;Touch();
+    }
     protected override void OnMouseDown(MouseEventArgs e){
       if(e.Button!=MouseButtons.Left){base.OnMouseDown(e);return;}
       if(drawing){
         // 그리는 중에도 옮길 수 있어야 한다. Ctrl 을 누른 채 끌면 그린 그대로 따라온다.
         if((Control.ModifierKeys&Keys.Control)!=0){dragging=true;grab=Control.MousePosition;Focus();return;}
         foreach(KeyValuePair<Rectangle,string> hit in InkHits())if(hit.Key.Contains(e.Location)){InkTap(hit.Value);return;}
-        // 크기 손잡이를 끌면 글자가 커지고 작아진다.
+        DropGrab();
         if(picking){
           // 고른 것의 모퉁이를 잡으면 크기, 안쪽을 잡으면 이동, 빈 곳이면 고르기 해제.
-          if(chosen>=0){
+          if(chosen>=0&&chosen<marks.Count){
             Rectangle[] grips=MarkGrips();
             for(int i=0;i<grips.Length;i++)if(grips[i].Contains(e.Location)){
-              stretching=chosen;stretchCorner=i;stretchFrom=MarkBox(marks[chosen]);return;
+              Remember();stretching=chosen;stretchCorner=i;stretchFrom=MarkBox(marks[chosen]);origin=marks[chosen];
+              aside=chosen;Invalidate();return;
             }
             if(ChosenDropGrip().Contains(e.Location)){DropChosen();return;}
           }
-          int found=MarkHit(e.Location);
-          if(found<0){chosen=-1;Invalidate();return;}
-          chosen=found;shifting=found;shiftGrab=e.Location;movedText=false;Invalidate();return;
+          int found=Box.Contains(e.Location)?MarkHit(e.Location):-1;
+          if(found<0){
+            chosen=-1;Invalidate();
+            if(!Box.Contains(e.Location)){dragging=true;grab=Control.MousePosition;}
+            return;
+          }
+          Remember();chosen=found;shifting=found;shiftGrab=e.Location;origin=marks[found];movedText=false;
+          aside=found;Invalidate();return;
         }
         if(editing>=0&&DropGrip().Contains(e.Location)){DropEditing();return;}
+        // 크기 손잡이를 끌면 글자가 커지고 작아진다.
         if(editing>=0&&SizeGrip().Contains(e.Location)){
           sizingText=editing;sizeGrab=e.Location;sizeStart=marks[editing].Size;return;
         }
+        // 도구 줄의 빈 곳과 그림 바깥은 그리는 곳이 아니다. 끌면 핀이 옮겨진다.
+        if(!Box.Contains(e.Location)){dragging=true;grab=Control.MousePosition;return;}
         // 이미 쓴 글을 누르면 고쳐 쓰고, 끌면 옮긴다.
         if(tool==4){
           int found=TextHit(e.Location);
           if(found>=0){
-            if(editing!=found)CloseEditor(true);
-            found=TextHit(e.Location);              // 빈 글상자가 지워졌을 수 있다
+            if(editing!=found){
+              CloseEditor(true);
+              found=TextHit(e.Location);            // 빈 글상자가 지워졌을 수 있다
+              if(found>=0)Remember();
+            }
             if(found>=0){movingText=found;moveGrab=e.Location;moveFrom=marks[found].From;movedText=false;return;}
           }
         }
@@ -1014,22 +1450,27 @@ namespace BrowserSheriff {
     }
     protected override void OnMouseMove(MouseEventArgs e){
       if(drawing){
+        // 손을 뗀 것을 놓쳤으면(Alt+Tab 등) 누르지 않은 채 끌려다니지 않게 여기서 놓는다.
+        if((e.Button&MouseButtons.Left)==0&&(dragging||live!=null||rubbing||shifting>=0||stretching>=0||movingText>=0||sizingText>=0))EndGrab(false);
+        Hover(e.Location);
         if(dragging)DragTo(Control.MousePosition);
         else if(stretching>=0){
           PointF here=ToImage(e.Location);
           RectangleF box=stretchFrom;
-          float fixedX=(stretchCorner==0||stretchCorner==2)?box.Right:box.Left;
-          float fixedY=(stretchCorner==0||stretchCorner==1)?box.Bottom:box.Top;
-          RectangleF wanted=new RectangleF(Math.Min(fixedX,here.X),Math.Min(fixedY,here.Y),
-                                           Math.Abs(here.X-fixedX),Math.Abs(here.Y-fixedY));
-          StretchMark(stretching,MarkBox(marks[stretching]),wanted);
-          Invalidate();
+          PointF anchor=new PointF((stretchCorner==0||stretchCorner==2)?box.Right:box.Left,
+                                   (stretchCorner==0||stretchCorner==1)?box.Bottom:box.Top);
+          RectangleF wanted=new RectangleF(Math.Min(anchor.X,here.X),Math.Min(anchor.Y,here.Y),
+                                           Math.Abs(here.X-anchor.X),Math.Abs(here.Y-anchor.Y));
+          if(stretching<marks.Count)marks[stretching]=InkShape.Stretch(origin,box,wanted,anchor);
+          Touch();
         }
         else if(shifting>=0){
+          // 늘 처음 자리에서 셈한다. 조금 떨린 것은 옮긴 것으로 치지 않는다.
           if(Math.Abs(e.Location.X-shiftGrab.X)>2||Math.Abs(e.Location.Y-shiftGrab.Y)>2)movedText=true;
-          PointF a=ToImage(shiftGrab),b=ToImage(e.Location);
-          ShiftMark(shifting,b.X-a.X,b.Y-a.Y);
-          shiftGrab=e.Location;Invalidate();
+          if(movedText&&shifting<marks.Count){
+            PointF a=ToImage(shiftGrab),b=ToImage(e.Location);
+            marks[shifting]=InkShape.Shift(origin,b.X-a.X,b.Y-a.Y);Touch();
+          }
         }
         else if(sizingText>=0){
           // 오른쪽·아래로 끌수록 커진다.
@@ -1041,7 +1482,7 @@ namespace BrowserSheriff {
           PointF a=ToImage(moveGrab),b=ToImage(e.Location);
           MoveText(movingText,new PointF(moveFrom.X+b.X-a.X,moveFrom.Y+b.Y-a.Y));
         }
-        else if(live!=null)InkMove(e.Location);
+        else if(live!=null||rubbing)InkMove(e.Location);
         base.OnMouseMove(e);return;
       }
       if(cropping){if(grabbed>=0)CropMove(e.Location);base.OnMouseMove(e);return;}
@@ -1052,21 +1493,8 @@ namespace BrowserSheriff {
     }
     protected override void OnMouseUp(MouseEventArgs e){
       if(drawing){
-        if(stretching>=0){int which=stretching;stretching=-1;stretchCorner=-1;RemakeTile(which);base.OnMouseUp(e);return;}
-        if(shifting>=0){
-          int which=shifting;bool moved=movedText;shifting=-1;RemakeTile(which);
-          // 글상자는 제자리에서 떼면 고쳐 쓰기로 들어간다.
-          if(!moved&&which<marks.Count&&marks[which].Kind==4)OpenEditor(which);
-          base.OnMouseUp(e);return;
-        }
-        if(sizingText>=0){sizingText=-1;base.OnMouseUp(e);return;}
-        if(movingText>=0){
-          int which=movingText;bool moved=movedText;movingText=-1;
-          // 제자리에서 뗐으면 옮긴 것이 아니라 고쳐 쓰겠다는 뜻이다.
-          if(!moved&&editing!=which)OpenEditor(which);
-          base.OnMouseUp(e);return;
-        }
-        if(dragging)dragging=false;else InkFinish();base.OnMouseUp(e);return;
+        if(e.Button==MouseButtons.Left)EndGrab(true);
+        base.OnMouseUp(e);return;
       }
       dragging=false;grabbed=-1;base.OnMouseUp(e);}
     protected override void OnMouseWheel(MouseEventArgs e){
@@ -1075,52 +1503,62 @@ namespace BrowserSheriff {
       else SetZoom(zoom*(e.Delta>0?1.06f:1/1.06f));
     }
     protected override void OnKeyDown(KeyEventArgs e){
+      // 한글 입력 상태에서는 글쇠가 모두 ProcessKey 로 온다. 원래 글쇠를 물어보지 않으면 단축키가 통째로 듣지 않는다.
+      Keys key=e.KeyCode==Keys.ProcessKey&&editing<0?(Keys)Native.ImmGetVirtualKey(Handle):e.KeyCode;
       if(drawing){
         // 글상자가 열려 있으면 키는 글상자 것이다. KeyPreview 때문에 여기로 먼저 오므로
         // 반드시 그냥 흘려보내야 한다. 그러지 않으면 Enter 가 줄바꿈이 아니라 마침이 된다.
         if(editing>=0){base.OnKeyDown(e);return;}
         // 고른 것이 있으면 Delete 로 지운다.
-        if(picking&&chosen>=0&&(e.KeyCode==Keys.Delete||e.KeyCode==Keys.Back)){
+        if(picking&&chosen>=0&&(key==Keys.Delete||key==Keys.Back)){
           DropChosen();e.Handled=true;e.SuppressKeyPress=true;return;
         }
         // 나가는 길은 모두 '그린 것을 남기고' 나간다. 그래야 그대로 옮길 수 있다.
-        if(e.KeyCode==Keys.Enter||e.KeyCode==Keys.Escape)EndDraw(true);
-        else if(e.KeyCode==Keys.Z){if(marks.Count>0){Mark last=marks[marks.Count-1];if(last.Tile!=null)last.Tile.Dispose();marks.RemoveAt(marks.Count-1);}}
-        else if(e.KeyCode==Keys.P)tool=0;
-        else if(e.KeyCode==Keys.O)tool=1;
-        else if(e.KeyCode==Keys.L)tool=2;
-        else if(e.KeyCode==Keys.M)tool=3;
-        else if(e.KeyCode==Keys.T)tool=4;
+        // 도구는 단추와 같은 길로 고른다. 예전에는 ↖ 고르기 중에 키를 눌러도 고르기가 풀리지 않았다.
+        if(key==Keys.Enter||key==Keys.Escape)EndDraw(true);
+        else if(key==Keys.Z)Undo();
+        else if(key==Keys.V)InkTap("pick");
+        else if(key==Keys.P)InkTap("t0");
+        else if(key==Keys.O)InkTap("t1");
+        else if(key==Keys.L)InkTap("t2");
+        else if(key==Keys.M)InkTap("t3");
+        else if(key==Keys.T)InkTap("t4");
+        else if(key==Keys.A)InkTap("t5");
+        else if(key==Keys.R)InkTap("t6");
+        else if(key==Keys.C)InkTap("t7");
+        else if(key==Keys.E)InkTap("t8");
         else {base.OnKeyDown(e);return;}
         Invalidate();e.Handled=true;e.SuppressKeyPress=true;return;
       }
       if(cropping){
-        if(e.KeyCode==Keys.Enter)ApplyCrop();
-        else if(e.KeyCode==Keys.Escape)CancelCrop();
+        if(key==Keys.Enter)ApplyCrop();
+        else if(key==Keys.Escape)CancelCrop();
         else {base.OnKeyDown(e);return;}
         e.Handled=true;e.SuppressKeyPress=true;return;
       }
-      if(e.KeyCode==Keys.Escape)CloseSelf();
-      else if(e.KeyCode==Keys.Space)Fold();
-      else if(e.KeyCode==Keys.X)BeginCrop();
-      else if(e.KeyCode==Keys.D)BeginDraw();
-      else if(e.KeyCode==Keys.D1)Rotate(-1);
-      else if(e.KeyCode==Keys.D2)Rotate(1);
-      else if(e.KeyCode==Keys.D3){flipped=!flipped;Rebuild();}
-      else if(e.KeyCode==Keys.D0)ResetAll();
-      else if(e.KeyCode==Keys.C)CopyOut();
-      else if(e.KeyCode==Keys.S)SaveOut();
-      else if(e.KeyCode==Keys.T)SetThrough(true);
+      if(key==Keys.Escape)CloseSelf();
+      else if(key==Keys.Space)Fold();
+      else if(key==Keys.X)BeginCrop();
+      else if(key==Keys.D)BeginDraw();
+      else if(key==Keys.D1)Rotate(-1);
+      else if(key==Keys.D2)Rotate(1);
+      else if(key==Keys.D3){flipped=!flipped;Rebuild();}
+      else if(key==Keys.D0)ResetAll();
+      else if(key==Keys.C)CopyOut();
+      else if(key==Keys.S)SaveOut();
+      else if(key==Keys.T)SetThrough(true);
       else {base.OnKeyDown(e);return;}
       e.Handled=true;e.SuppressKeyPress=true;
     }
     void BuildMenu(){
       ContextMenuStrip menu=new ContextMenuStrip();
+      // 그리거나 자르는 중에는 열지 않는다. 그때 회전하면 그림만 돌고 표시와 자를 자리는 남아 어긋난다.
+      menu.Opening+=delegate(object sender,System.ComponentModel.CancelEventArgs e){if(drawing||cropping)e.Cancel=true;};
       menu.Items.Add("그리기 · 표시하기 (d)",null,delegate{BeginDraw();});
       menu.Items.Add("모퉁이로 잘라내기 (x)",null,delegate{BeginCrop();});
       menu.Items.Add(new ToolStripSeparator());
       menu.Items.Add("복사 (c)",null,delegate{CopyOut();});
-      menu.Items.Add("캐퍼이미지 폴더에 저장 (s)",null,delegate{SaveOut();});
+      menu.Items.Add("캡처이미지 폴더에 저장 (s)",null,delegate{SaveOut();});
       menu.Items.Add(new ToolStripSeparator());
       menu.Items.Add("왼쪽으로 회전 (1)",null,delegate{Rotate(-1);});
       menu.Items.Add("오른쪽으로 회전 (2)",null,delegate{Rotate(1);});
@@ -1189,7 +1627,7 @@ namespace BrowserSheriff {
       // 자른 결과가 새 원본이 된다. 회전은 이미 반영되어 있으므로 되돌린다.
       Bitmap old=source;
       source=piece;turns=0;flipped=false;cropping=false;grabbed=-1;
-      Rebuild();
+      DropBaked();Rebuild();
       if(old!=null)old.Dispose();
       host.PlacePins();
       Flash("잘랐습니다 · "+inImage.Width+"×"+inImage.Height);
@@ -1216,8 +1654,10 @@ namespace BrowserSheriff {
       get{CreateParams p=base.CreateParams;if(through)p.ExStyle|=0x20;return p;}
     }
     public void SetThrough(bool wanted){
+      // 그리는 중에 밖에서(단축키 · 사이드바) 켜도 그린 것은 남긴다. 예전에는 말없이 버렸다.
+      // 그림에 넣지 못해 아직 그리는 중이면 켜지 않는다. 켜면 그린 것을 살릴 단추를 누를 수 없다.
+      if(wanted){EndDraw(true);if(drawing)return;cropping=false;}
       through=wanted;
-      if(wanted){cropping=false;if(drawing)EndDraw(false);}
       IntPtr style=Native.GetWindowLongPtr(Handle,-20);
       long value=style.ToInt64();
       if(wanted)value|=0x20;else value&=~0x20L;
@@ -1230,7 +1670,7 @@ namespace BrowserSheriff {
     void SaveOut(){string name=Presenter.SavePin(shown);Flash(name==null?"저장하지 못했습니다":Presenter.ShotsName+" · "+name);}
     void CloseSelf(){host.Forget(this);Close();}
     protected override void OnFormClosed(FormClosedEventArgs e){
-      foreach(Mark mark in marks)if(mark.Tile!=null)mark.Tile.Dispose();
+      DropTiles();DropBaked();DropSheet();
       if(shown!=null)shown.Dispose();
       if(source!=null)source.Dispose();
       if(noteTimer!=null)noteTimer.Dispose();
@@ -1290,7 +1730,13 @@ namespace BrowserSheriff {
       if(e.Button==MouseButtons.Right){if(Cancelled!=null)Cancelled();return;}
       origin=e.Location;current=e.Location;Invalidate();
     }
-    protected override void OnMouseMove(MouseEventArgs e){if(origin.HasValue){current=e.Location;Invalidate();}}
+    // 바뀐 둘레만 다시 그린다. 모니터를 모두 덮는 그림을 움직일 때마다 통째로 그리면 굼뜨다.
+    protected override void OnMouseMove(MouseEventArgs e){
+      if(!origin.HasValue)return;
+      Rectangle old=Zone(Selection);current=e.Location;Invalidate(Rectangle.Union(old,Zone(Selection)));
+    }
+    // 고른 네모와 그 크기 글씨가 차지하는 자리
+    static Rectangle Zone(Rectangle box){return new Rectangle(box.X-4,box.Y-48,Math.Max(box.Width,260)+8,box.Height+96);}
     protected override void OnMouseUp(MouseEventArgs e){
       if(e.Button!=MouseButtons.Left)return;
       Rectangle box=Selection;
@@ -1754,6 +2200,7 @@ namespace BrowserSheriff {
         +combos["unlock"].Label+": 클릭 통과 모두 해제\n"
         +"단축키는 사이드바 ‘발표 → 단축키 안내 · 바꾸기’ 에서 바꿉니다.\n"
         +"핀 위에서 휠 크기, Ctrl+휠 투명도, 오른쪽 클릭 메뉴, Esc 닫기.\n"
+        +"✎ 그리기(d): 펜 p · 선 l · 화살표 a · 원 o · 사각형 r ·\n모자이크 m · 글자 t · 클릭 표시 c · 지우개 e ·\n고르기 v · 되돌리기 z\n"
         +"\n[모니터가 여러 대일 때]\n화면 확대·집중 모드·포인터 원·화면 조각 핀은 모든\n"
         +"모니터에서 됩니다. 확대는 커서가 있는 모니터에만 걸리고\n모니터마다 배율이 따로입니다. "
         +"화면 녹화·업로드·계정 연결은 없습니다.";
@@ -1775,12 +2222,12 @@ namespace BrowserSheriff {
     static string StoredKeys(){try{return File.ReadAllText(KeyFile,Encoding.UTF8);}catch{return "";}}
     void MakeHelp(){
       if(help!=null&&!help.IsDisposed)return;
-      help=new HelpForm{Text="다있쌤 · 발표 도우미 v"+(Presenter.Ver)+"   만든이 다있쌤 로디",Size=new Size(452,520),StartPosition=FormStartPosition.CenterScreen,BackColor=Color.FromArgb(250,251,245),Font=new Font("Malgun Gothic",10),MaximizeBox=false};
+      help=new HelpForm{Text="다있쌤 · 발표 도우미 v"+(Presenter.Ver)+"   만든이 다있쌤 로디",Size=new Size(452,604),StartPosition=FormStartPosition.CenterScreen,BackColor=Color.FromArgb(250,251,245),Font=new Font("Malgun Gothic",10),MaximizeBox=false};
       Label title=new Label{Text="화면은 크게, 설명은 편안하게.",Location=new Point(24,22),Size=new Size(380,35),Font=new Font("Malgun Gothic",15,FontStyle.Bold)};
-      helpBody=new Label{Text=HelpText(),Location=new Point(24,68),Size=new Size(396,318)};
+      helpBody=new Label{Text=HelpText(),Location=new Point(24,68),Size=new Size(396,402)};
       Label body=helpBody;
-      Button start=new Button{Text="발표 시작",Location=new Point(24,400),Size=new Size(170,40)};start.Click+=delegate{Start();if(active)help.Hide();};
-      Button stop=new Button{Text="발표 종료",Location=new Point(211,400),Size=new Size(170,40)};stop.Click+=delegate{Stop();};help.Controls.AddRange(new Control[]{title,body,start,stop});help.FormClosing+=delegate(object s,FormClosingEventArgs e){if(!exiting){e.Cancel=true;help.Hide();}};
+      Button start=new Button{Text="발표 시작",Location=new Point(24,484),Size=new Size(170,40)};start.Click+=delegate{Start();if(active)help.Hide();};
+      Button stop=new Button{Text="발표 종료",Location=new Point(211,484),Size=new Size(170,40)};stop.Click+=delegate{Stop();};help.Controls.AddRange(new Control[]{title,body,start,stop});help.FormClosing+=delegate(object s,FormClosingEventArgs e){if(!exiting){e.Cancel=true;help.Hide();}};
       help.Pressed=HotKey;
       // 창을 띄우지 않으면 핸들이 안 생긴다. 핸들이 없는 Control 은 InvokeRequired 가 false 를
       // 돌려주어, 사이드바 명령이 UI 스레드가 아니라 스레드풀에서 그대로 실행된다. 저수준 훅과
@@ -1814,7 +2261,7 @@ namespace BrowserSheriff {
       if(active)return;
       if(!Native.MagInitialize()){MessageBox.Show("확대를 초기화하지 못했습니다. 64비트 Windows 10/11에서 실행하세요.");return;}initialized=true;
       if(!StartHooks()){Stop();MessageBox.Show("전역 마우스 입력을 연결하지 못했습니다.");return;}
-      pointer=new PointerWindow();pointer.Ink=Colour(ringHex);pointer.Span=ringSpan;pointer.Show();active=true;focus=false;
+      pointer=new PointerWindow();pointer.Ink=Colour(ringHex);pointer.Wear(ringSpan,false);pointer.Show();active=true;focus=false;
       lastX=int.MinValue;lastY=int.MinValue;drawnRadius=-1;viewDirty=true;trayText="";
       timer=new System.Windows.Forms.Timer{Interval=16};timer.Tick+=delegate{UpdateView();};timer.Start();UpdateView();PublishState();
     }
@@ -1880,7 +2327,7 @@ namespace BrowserSheriff {
       if(!lens.Visible)ShowLens(lens);
     }
     // 렌즈를 보이기 전에 새 그림을 받게 하고, 보인 뒤에는 우리 표시들을 렌즈 위로 다시 올린다.
-    void ShowLens(ZoomLens lens){lens.Repaint();TuckLens(lens);lens.Show();TuckLenses();}
+    void ShowLens(ZoomLens lens){lens.Repaint();TuckLens(lens,RaiseOurs());lens.Show();TuckLenses();}
     void ClearZooms(){foreach(ZoomLens lens in lenses.Values){lens.Level=1;if(lens.Visible)lens.Hide();}}
     IntPtr[] OverlayWindows(bool withLenses){
       System.Collections.Generic.List<IntPtr> ours=new System.Collections.Generic.List<IntPtr>();
@@ -1897,17 +2344,51 @@ namespace BrowserSheriff {
       lensLeave=wanted;
       foreach(ZoomLens lens in lenses.Values)lens.LeaveOut(wanted);
     }
-    // 겹침 순서를 아래에서 위로 다시 쌓는다(덮개 → 핀 → 포인터 → 카메라 → 녹화 표시기). BringToFront 는 창을 활성화하므로 쓰지 않는다.
-    void RaiseOurs(){foreach(IntPtr window in OverlayWindows(false))Native.SetWindowPos(window,new IntPtr(-1),0,0,0,0,0x0013);}
+    int LayerOf(IntPtr window){
+      if(spot!=null&&spot.IsHandleCreated&&spot.Handle==window)return 0;
+      if(pointer!=null&&pointer.IsHandleCreated&&pointer.Handle==window)return 2;
+      foreach(PinForm pin in pins)if(!pin.IsDisposed&&pin.IsHandleCreated&&pin.Handle==window)return 1;
+      return 3;
+    }
+    // 지금 화면에서 앞에 있는 것부터 우리 창들을 훑는다. 다 찾으면 멈추므로 맨 위 창 몇 개만 본다.
+    void Stacked(out List<IntPtr> windows,out List<int> layers){
+      List<IntPtr> ours=new List<IntPtr>(OverlayWindows(false));
+      windows=new List<IntPtr>(ours.Count);layers=new List<int>(ours.Count);
+      for(IntPtr window=Native.GetTopWindow(IntPtr.Zero);window!=IntPtr.Zero&&ours.Count>0;window=Native.GetWindow(window,2))   // GW_HWNDNEXT
+        if(ours.Remove(window)){windows.Add(window);layers.Add(LayerOf(window));}
+      foreach(IntPtr window in ours){windows.Add(window);layers.Add(LayerOf(window));}   // 훑는 사이 자리가 바뀌어 놓친 것
+    }
+    // 겹침 순서를 아래에서 위로 다시 쌓는다(덮개 → 핀 → 포인터 원 → 카메라 → 녹화 표시기). BringToFront 는 창을 활성화하므로 쓰지 않는다.
+    // 핀끼리는 지금 앞뒤를 그대로 둔다. 맨 아래에 놓인 창을 돌려준다.
+    IntPtr RaiseOurs(){
+      List<IntPtr> windows;List<int> layers;Stacked(out windows,out layers);
+      IntPtr lowest=IntPtr.Zero;
+      foreach(int i in InkShape.Restack(layers)){
+        if(lowest==IntPtr.Zero)lowest=windows[i];
+        Native.SetWindowPos(windows[i],new IntPtr(-1),0,0,0,0,0x0013);
+      }
+      return lowest;
+    }
+    // 핀을 누르거나 새로 붙이면 그 핀이 포인터 원 위로 올라온다. 프레임마다 순서만 보고, 어긋났을 때만 바로잡는다.
+    // 예전에는 집중 모드에서 마우스가 움직일 때마다 핀을 BringToFront 로 끌어올려, 핀이 글쇠를 빼앗고 원을 가렸다.
+    // 핀은 건드리지 않고 위로 갈 것만 올린다 — 핀끼리 앞뒤가 뒤섞이거나 열려 있는 핀 메뉴를 덮으면 안 된다.
+    long orderAgain=0;
+    void KeepOrder(){
+      List<IntPtr> windows;List<int> layers;Stacked(out windows,out layers);
+      if(InkShape.Tidy(layers))return;
+      long now=Environment.TickCount64;if(now<orderAgain)return;orderAgain=now+100;   // 창이 말을 듣지 않아도 프레임마다 매달리지 않는다
+      int dim=layers.IndexOf(0),under=layers.LastIndexOf(1);
+      if(dim>=0&&dim<under)Native.SetWindowPos(windows[dim],windows[under],0,0,0,0,0x0013);   // 덮개는 맨 아래 핀 바로 밑으로
+      foreach(int i in InkShape.Restack(layers))if(layers[i]>=2)Native.SetWindowPos(windows[i],new IntPtr(-1),0,0,0,0,0x0013);
+    }
     // 렌즈를 우리 표시들 바로 밑에 끼워 넣는다. 맨 위로 올렸다가 표시들을 다시 올리면 그 찰나에 렌즈가 핀을 덮어 깜박인다
     // (사용자 보고: 확대 중 핀이 깜박임. 실측: 렌즈가 핀 위에 있던 순간이 3초에 2,702번). 이렇게 하면 렌즈가 표시들 위로 가는 순간이 없다.
-    void TuckLens(ZoomLens lens){
-      IntPtr[] ours=OverlayWindows(false);
-      Native.SetWindowPos(lens.Handle,ours.Length>0?ours[0]:new IntPtr(-1),0,0,0,0,0x0013);
+    void TuckLens(ZoomLens lens,IntPtr lowest){
+      Native.SetWindowPos(lens.Handle,lowest!=IntPtr.Zero?lowest:new IntPtr(-1),0,0,0,0,0x0013);
     }
     void TuckLenses(){
-      RaiseOurs();
-      foreach(ZoomLens lens in lenses.Values)if(lens.Visible)TuckLens(lens);
+      IntPtr lowest=RaiseOurs();
+      foreach(ZoomLens lens in lenses.Values)if(lens.Visible)TuckLens(lens,lowest);
     }
     // 실제로 보이면서 보이는 렌즈를 가리는 창인가. 시스템에는 숨김(cloaked) 상태로 늘 맨 위에 있는 창이 있다
     // (ThumbnailDeviceHelperWnd 1x1). 이것까지 낯선 창으로 치면 프레임마다 겹침 순서를 다시 쌓게 된다.
@@ -1979,28 +2460,28 @@ namespace BrowserSheriff {
       viewDirty=true;
       if(!focus){if(spot!=null){spot.Close();spot.Dispose();spot=null;}PublishState();return;}
       PublishState();
-      spot=new SpotlightWindow(Screen.FromPoint(Cursor.Position).Bounds,focusDim);spot.Show();viewDirty=true;
+      spot=new SpotlightWindow(Screen.FromPoint(Cursor.Position).Bounds,focusDim);spot.Show();KeepOrder();viewDirty=true;
     }
     void UpdateView(){
       // 조각을 내는 동안에는 발표 표시를 숨겨 둔다. 여기서 막지 않으면 다음 틱에 도로 올라온다.
       if(!active||snipper!=null||snipping)return;Native.Point p;if(!Native.GetCursorPos(out p))return;
-      KeepLenses();
+      KeepLenses();KeepOrder();
       if(!viewDirty&&p.X==lastX&&p.Y==lastY&&focus==drawnFocus&&focusRadius==drawnRadius)return;
       viewDirty=false;lastX=p.X;lastY=p.Y;drawnFocus=focus;drawnRadius=focusRadius;
       // 모니터가 여러 대면 커서가 있는 모니터를 기준으로 삼는다. 예전에는 주 모니터를 벗어나면
       // 확대를 풀고 표시를 숨겨 버려서, 둘째 모니터에서는 아무것도 쓸 수 없었다.
       Screen here=Screen.FromPoint(new Point(p.X,p.Y));
       Rectangle stage=here.Bounds;
-      // 집중 모드에서는 밝은 원이 이미 포인터 자리를 가리킨다. 포인터 원까지 그리면 두 겹이라 지저분하다.
-      if(focus){if(pointer.Visible)pointer.Hide();}
-      else if(!pointer.Visible)pointer.Show();
+      // 집중 모드에서는 포인터 원이 밝은 구멍의 테두리가 된다. 핀 위에서도 어디를 가리키는지 보인다.
+      pointer.Wear(focus?focusRadius*2+PointerWindow.Frame:ringSpan,focus);
+      if(!pointer.Visible)pointer.Show();
       if(spot!=null&&!spot.Visible)spot.Show();
       if(spot!=null)spot.Cover(stage);
       // 커서가 있는 모니터의 렌즈만 커서를 따라간다. 다른 모니터의 렌즈는 배율과 보던 자리를 그대로 둔다(모니터별 독립).
       float zoom=LevelAt(here);ZoomLens lens;
       if(zoom>1.001f&&lenses.TryGetValue(here.DeviceName,out lens))lens.Look(zoom,new Point(p.X,p.Y));
       pointer.Location=new Point(p.X-pointer.Half,p.Y-pointer.Half);
-      if(spot!=null){spot.Focus(new Point(p.X,p.Y),focusRadius);RaisePins();if(!focus)pointer.BringToFront();}
+      if(spot!=null)spot.Focus(new Point(p.X,p.Y),focusRadius);
       // 트레이 글씨는 셸에 알림을 보내는 호출이다. 바뀔 때만 건드린다.
       string wanted="다있쌤 "+zoom.ToString("0.0")+"×"+(focus?" · 집중":"")+" · Esc 종료 · "+combos["focus"].Label+" 집중";
       if(trayText!=wanted){trayText=wanted;tray.Text=wanted;}
@@ -2215,7 +2696,7 @@ namespace BrowserSheriff {
     }
     // 사이드바의 조절값을 지금 떠 있는 창에 반영한다.
     void ApplyKnobs(){
-      if(pointer!=null){pointer.Ink=Colour(ringHex);pointer.Span=ringSpan;}
+      if(pointer!=null)pointer.Ink=Colour(ringHex);   // 크기는 UpdateView 가 모드에 맞춰 입힌다
       if(spot!=null)spot.Opacity=focusDim;
       viewDirty=true;
     }
@@ -2228,7 +2709,6 @@ namespace BrowserSheriff {
     }
     // 화면 조각 핀 ------------------------------------------------------------
     public void PlacePins(){foreach(PinForm pin in pins)pin.Place();}
-    void RaisePins(){foreach(PinForm pin in pins)pin.BringToFront();}
     public void Forget(PinForm pin){pins.Remove(pin);PublishState();}
     public void ClearPins(){
       PinForm[] all=pins.ToArray();pins.Clear();
@@ -2335,7 +2815,8 @@ namespace BrowserSheriff {
     // save 면 고른 조각을 핀으로 띄우지 않고 ‘캡처이미지’ 폴더에 저장하고 복사한다(도크의 선택 영역 캡처).
     void BeginSnip(bool save,string ticket=""){
       // 이미 고르는 중이면 새 표는 곧바로 ‘그만둠’ 으로 알린다(확장이 기다리다 멈추지 않게).
-      if(snipper!=null){ReportSnip(ticket,"");return;}
+      // 화면을 찍는 동안(snipping)에도 막는다. DoEvents 사이에 단축키가 또 들어오면 덮개가 두 벌 떠서 하나가 남는다.
+      if(snipper!=null||snipping){ReportSnip(ticket,"");return;}
       snipSave=save;
       // 모니터를 전부 덮는다. 다른 모니터 위의 앱도 고를 수 있어야 한다(사용자 보고).
       Rectangle area=SystemInformation.VirtualScreen;

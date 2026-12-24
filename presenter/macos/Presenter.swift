@@ -103,18 +103,16 @@ final class LiveView: NSView {
     var pieceRect = NSRect.zero
     var scale: CGFloat = 1
     var pointer = CGPoint.zero
-    var pointerSize: CGFloat = 44
     // The overlay is placed on screen before capture starts so ScreenCaptureKit can list and exclude it.
     // Nothing is drawn until the stream is live, otherwise the arrow would flash in the corner.
-    var ready = false
+    var ready = false { didSet { needsDisplay=true } }
     var focus = false
     var focusRadius: CGFloat = 170
     var dim: CGFloat = 0.45
-    var ringColor = NSColor(calibratedRed:0.87,green:0.95,blue:0.61,alpha:1)
     var blurImage: NSImage?
     // 발표 중 화면 왼쪽 아래 안내에 쓴다. 사용자가 바꾼 조합을 그대로 보여 준다.
     var focusLabel="⌃⌥F"
-    // 마우스가 떠난 모니터. 확대한 화면은 계속 보여 주고 포인터 원과 안내 글은 그리지 않는다.
+    // 마우스가 떠난 모니터. 확대한 화면은 계속 보여 주고 안내 글은 그리지 않는다.
     var parked = false
     override var isOpaque: Bool { false }
     override func draw(_ dirtyRect: NSRect) {
@@ -144,27 +142,61 @@ final class LiveView: NSView {
                 sharp.draw(in:place(pieceRect),from:.zero,operation:.copy,fraction:1,respectFlipped:true,hints:hints)
                 NSGraphicsContext.restoreGraphicsState()
             }
-            ringColor.withAlphaComponent(0.85).setStroke();circle.lineWidth=3;circle.stroke()
         } else if scale > 1, let sharp = piece {
             sharp.draw(in:place(pieceRect),from:.zero,operation:.copy,fraction:1,respectFlipped:true,hints:hints)
         }
         if parked { return }
-        // The system cursor stays visible; drawing a second arrow is what looked doubled.
-        // 집중 모드에서는 큰 원이 이미 포인터 자리를 가리킨다. 포인터 원까지 그리면 두 겹이라 지저분하다.
-        if !focus {
-            let p=pointer, r=pointerSize
-            let ring=NSBezierPath(ovalIn:NSRect(x:p.x-r,y:p.y-r,width:r*2,height:r*2))
-            ringColor.withAlphaComponent(0.20).setFill();ring.fill()
-            ringColor.withAlphaComponent(0.95).setStroke();ring.lineWidth=6;ring.stroke()
-            let edge=NSBezierPath(ovalIn:NSRect(x:p.x-r-3,y:p.y-r-3,width:(r+3)*2,height:(r+3)*2))
-            NSColor(calibratedRed:0.06,green:0.20,blue:0.16,alpha:0.55).setStroke();edge.lineWidth=2;edge.stroke()
-        }
         let state=String(format:"%.1f×",Double(scale))+(focus ? " · 집중 모드" : "")
         let keys=(scale > 1 || focus) ? "Esc 원래대로" : "Esc 발표 종료"
         // 원 크기는 집중 모드의 밝은 원만 휠로 바뀐다. 발표 모드에서 ⌃⌥⇧휠은 확대라 안내가 틀렸다(사용자 보고).
         let wheel=focus ? "⌃⌥휠 확대 · ⌃⌥⇧휠 원 크기" : "⌃⌥휠 확대"
         let hud=" \(state)   \(wheel) · \(focusLabel) 집중 모드 · \(keys) "
         hud.draw(at:NSPoint(x:24,y:24),withAttributes:[.font:NSFont.boldSystemFont(ofSize:15),.foregroundColor:NSColor.white,.backgroundColor:NSColor.black.withAlphaComponent(0.78)])
+    }
+}
+// MARK: 포인터 원
+// 발표 모드의 포인터 원과 집중 모드의 원 테두리. 예전에는 발표 화면(LiveView) 안에 그려서, 그보다 위에 두는
+// 핀 위로 가면 원이 핀 뒤로 숨었다(사용자 보고, 2026-12-24). 핀보다 높은 레벨의 작은 창으로 떼어 늘 맨 위에 보인다.
+// 움직일 때 창만 옮긴다. 화면 전체를 다시 그리지 않으므로 훨씬 가볍다.
+final class RingView: NSView {
+    struct Look: Equatable { var focus=false; var radius: CGFloat=44; var color=NSColor.white }
+    var look=Look() { didSet { if look != oldValue { needsDisplay=true } } }
+    override var isOpaque: Bool { false }
+    override func draw(_ dirtyRect: NSRect) {
+        func circle(_ r: CGFloat) -> NSBezierPath {
+            NSBezierPath(ovalIn:NSRect(x:bounds.midX-r,y:bounds.midY-r,width:r*2,height:r*2))
+        }
+        let r=look.radius, shade=NSColor(calibratedRed:0.06,green:0.20,blue:0.16,alpha:0.55)
+        // The system cursor stays visible; drawing a second arrow is what looked doubled.
+        // 집중 모드의 원은 속을 칠하지 않는다. 안쪽이 또렷해야 하기 때문이다.
+        let ring=circle(r)
+        if !look.focus { look.color.withAlphaComponent(0.20).setFill(); ring.fill() }
+        look.color.withAlphaComponent(look.focus ? 0.85 : 0.95).setStroke(); ring.lineWidth = look.focus ? 3 : 6; ring.stroke()
+        // 밝은 핀 위에서도 원이 묻히지 않도록 바깥에 얇은 진한 선을 두른다.
+        let edge=circle(r+(look.focus ? 2 : 3)); shade.setStroke(); edge.lineWidth = look.focus ? 1 : 2; edge.stroke()
+    }
+}
+final class RingWindow: NSPanel {
+    let face=RingView(frame:.zero)
+    init() {
+        super.init(contentRect:NSRect(x:0,y:0,width:100,height:100),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        isOpaque=false; backgroundColor = .clear; hasShadow=false; ignoresMouseEvents=true
+        // sharingType 은 건드리지 않는다 — 원도 화면 녹화에 담겨야 한다. 확대 화면에 겹치는 일은 SCContentFilter 가 막는다.
+        collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.stationary]
+        hidesOnDeactivate=false; isReleasedWhenClosed=false; animationBehavior = .none
+        level=Pin.ringLevel
+        contentView=face
+    }
+    override var canBecomeKey: Bool { false }
+    // 화면 가장자리에서도 커서를 그대로 따라간다. AppKit 이 안쪽으로 밀어 넣지 못하게 한다.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+    func follow(_ point: NSPoint, look: RingView.Look) {
+        let side=ceil((look.radius+8)*2)
+        let corner=NSPoint(x:point.x-side/2,y:point.y-side/2)
+        if frame.width != side { setFrame(NSRect(origin:corner,size:NSSize(width:side,height:side)),display:false) }
+        else if frame.origin != corner { setFrameOrigin(corner) }
+        face.look=look
+        if !isVisible { orderFrontRegardless() }
     }
 }
 // MARK: 녹화 표시기
@@ -410,6 +442,9 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
     var status: NSStatusItem!
     var window: NSPanel?
     var view: LiveView?
+    var ring: RingWindow?
+    // 발표 화면을 맨 앞으로 올린 때. 마우스가 움직일 때마다 올리면 창 서버를 쉬지 않고 부르게 된다.
+    var raisedAt: CFAbsoluteTime=0
     var stream: SCStream?
     var tap: CFMachPort?
     var tapSource: CFRunLoopSource?
@@ -455,6 +490,8 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
     var wheelSource: CFRunLoopSource?
     var pins:[PinWindow]=[]
     var snip: SnipOverlay?
+    // 화면을 찍는 동안(덮개가 뜨기 전). 이때 단축키를 한 번 더 누르면 덮개가 두 벌 떠서 하나가 화면에 남는다.
+    var snipping=false
     // 모니터가 여러 대면 화면마다 한 장씩 덮는다. 어느 화면에서든 끌어 고를 수 있어야 한다.
     var snipMore:[SnipOverlay]=[]
     // 고른 조각을 핀으로 띄울지(기본), ‘캡처이미지’ 폴더에 저장하고 복사할지.
@@ -535,7 +572,7 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
     @objc func help(){
         let a=NSAlert();let build=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?"
         a.messageText="다있쌤 · 발표 도우미 v"+build+"   만든이 다있쌤 로디"
-        a.informativeText="메뉴 막대 오른쪽의 돋보기 아이콘을 누르고 ‘발표 시작’을 고르세요.\n\(combos["present"]?.label ?? "⌃⌥P"): 발표 시작 · 종료(앱이 켜져 있으면 늘 듣습니다)\n\nControl + Option + 마우스 휠: 1~4배 실시간 확대\nControl + Option + Shift + 휠: 집중 모드 원 크기\nEsc: 확대와 집중 모드를 한 번에 해제\n집중 모드(\(combos["focus"]?.label ?? "⌃⌥F")): 메뉴에서도 켜고 끕니다. 포인터 둘레만 선명하고 바깥은 흐려집니다.\n발표 종료: 큰 포인터와 화면 기록 종료\n\n[화면 조각 핀]\n메뉴 ‘화면 조각 핀’ 또는 단축키로 씁니다.\n\(keyLines())\n핀 위에서 휠 크기, Command + 휠 투명도, 오른쪽 클릭 메뉴, Esc 닫기.\n핀은 확대·집중 모드에 잡히지 않고 늘 또렷하게 위에 남습니다.\n\n아이콘이 보이지 않으면 메뉴 막대가 가득 찬 것입니다. Command 키를 누른 채 메뉴 막대 아이콘을 끌어 자리를 옮기거나 다른 앱 아이콘을 줄여 주세요.\n\n모니터가 여러 대면 마우스가 있는 화면에서 시작하고, 마우스를 다른 화면으로 옮기면 그쪽으로 따라갑니다(화면마다 따로 잡아야 해서 잠깐 끊깁니다). 화면 기록과 손쉬운 사용 권한이 필요합니다. 권한은 시스템 설정에서 직접 허용해 주세요. 화면은 저장하거나 전송하지 않습니다."
+        a.informativeText="메뉴 막대 오른쪽의 돋보기 아이콘을 누르고 ‘발표 시작’을 고르세요.\n\(combos["present"]?.label ?? "⌃⌥P"): 발표 시작 · 종료(앱이 켜져 있으면 늘 듣습니다)\n\nControl + Option + 마우스 휠: 1~4배 실시간 확대\nControl + Option + Shift + 휠: 집중 모드 원 크기\nEsc: 확대와 집중 모드를 한 번에 해제\n집중 모드(\(combos["focus"]?.label ?? "⌃⌥F")): 메뉴에서도 켜고 끕니다. 포인터 둘레만 선명하고 바깥은 흐려집니다.\n발표 종료: 큰 포인터와 화면 기록 종료\n\n[화면 조각 핀]\n메뉴 ‘화면 조각 핀’ 또는 단축키로 씁니다.\n\(keyLines())\n핀 위에서 휠 크기, Command + 휠 투명도, 오른쪽 클릭 메뉴, Esc 닫기.\n✎ 그리기(d): 펜 p · 선 l · 화살표 a · 원 o · 사각형 r · 모자이크 m · 글자 t · 클릭 표시 c · 지우개 e · 고르기 v · 되돌리기 z\n핀은 확대·집중 모드에 잡히지 않고 늘 또렷하게 위에 남습니다. 포인터 원은 핀 위에도 보입니다.\n\n아이콘이 보이지 않으면 메뉴 막대가 가득 찬 것입니다. Command 키를 누른 채 메뉴 막대 아이콘을 끌어 자리를 옮기거나 다른 앱 아이콘을 줄여 주세요.\n\n모니터가 여러 대면 마우스가 있는 화면에서 시작하고, 마우스를 다른 화면으로 옮기면 그쪽으로 따라갑니다(화면마다 따로 잡아야 해서 잠깐 끊깁니다). 화면 기록과 손쉬운 사용 권한이 필요합니다. 권한은 시스템 설정에서 직접 허용해 주세요. 화면은 저장하거나 전송하지 않습니다."
         a.addButton(withTitle:"확인");a.runModal()
     }
     @objc func startAction(){if !active && !starting { Task { await start() } }}
@@ -581,7 +618,7 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
             // 되먹임하지 않는 일은 아래 SCContentFilter 가 이 앱을 빼는 것으로 이미 한다.
             panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.stationary];panel.hidesOnDeactivate=false
             let canvas=LiveView(frame:NSRect(origin:.zero,size:selected.frame.size))
-            canvas.pointerSize=ringSize;canvas.dim=focusDim;canvas.ringColor=Presenter.color(ringHex)
+            canvas.dim=focusDim
             panel.contentView=canvas
             // 모니터를 옮길 때는 지금 배율·집중 상태를 그대로 이어 간다.
             canvas.scale=scale; canvas.focus=focus; canvas.focusRadius=focusRadius
@@ -591,6 +628,9 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
             // An accessory app with no on-screen window may be missing from the shareable list, which would
             // leave the exclusion empty and let the overlay capture itself. Show the panel first, then query.
             panel.orderFrontRegardless()
+            // 원 창도 목록을 묻기 전에 띄워 둔다(보이지 않게). 앱 단위로 못 뺄 때는 창 목록으로 빼기 때문이다.
+            if ring==nil { ring=RingWindow() }
+            if ring?.isVisible != true { ring?.alphaValue=0; ring?.orderFrontRegardless() }
             let content=try await SCShareableContent.excludingDesktopWindows(false,onScreenWindowsOnly:true)
             guard token==generation else{return}
             guard let display=content.displays.first(where:{$0.displayID==displayID}) else {throw NSError(domain:"디스플레이에 접근할 수 없습니다.",code:2)}
@@ -628,7 +668,7 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {if let tap=app.tap{CGEvent.tapEnable(tap:tap,enable:true)};return Unmanaged.passUnretained(event)}
             // 조각 내기 화면이 떠 있는 동안에는 아무 것도 가로채지 않는다. 멈춘 그림이라 배율을
             // 바꿀 이유가 없고, Esc 는 그 화면이 직접 받아 취소해야 한다.
-            if app.snip != nil { return Unmanaged.passUnretained(event) }
+            if app.snip != nil || app.snipping { return Unmanaged.passUnretained(event) }
             // 핀 단축키는 RegisterEventHotKey 가 늘 받는다. 여기서 또 잡으면 두 번 실행된다.
             if type == .scrollWheel && event.flags.contains([.maskControl,.maskAlternate]) {
                 let raw=event.getIntegerValueField(.scrollWheelEventDeltaAxis1)
@@ -666,8 +706,12 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
     }
     @objc func updatePointer(){
         // 조각을 내는 동안에는 오버레이를 숨겨 둔다. 여기서 막지 않으면 다음 틱에 도로 올라온다.
-        guard active,snip==nil,let screen=screen,let view=view else{return}
+        guard active,snip==nil,!snipping,let screen=screen,let view=view else{return}
         var point=NSEvent.mouseLocation
+        // 원은 화면을 다시 그리지 않고 창만 옮긴다. 다른 모니터로 옮겨 가는 동안에도 커서를 놓치지 않는다.
+        if ring==nil { ring=RingWindow() }
+        if ring?.alphaValue != 1 { ring?.alphaValue=1 }
+        ring?.follow(point,look:RingView.Look(focus:focus,radius:focus ? focusRadius : ringSize,color:Presenter.color(ringHex)))
         // 모니터가 여러 대면 커서를 따라 그 화면으로 옮겨 간다. 화면마다 따로 잡아야 해서
         // 잠깐 끊기므로, 경계에서 왔다 갔다 할 때 계속 다시 잡지 않도록 사이를 둔다.
         if !screen.frame.contains(point){
@@ -680,9 +724,16 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
             point=NSPoint(x:min(max(point.x,screen.frame.minX),screen.frame.maxX-1),
                           y:min(max(point.y,screen.frame.minY),screen.frame.maxY-1))
         }
-        window?.orderFrontRegardless()
-        view.pointer=CGPoint(x:point.x-screen.frame.minX,y:point.y-screen.frame.minY);pointerNow=view.pointer;view.scale=scale;view.focus=focus;view.focusRadius=focusRadius;view.dim=focusDim;view.pointerSize=ringSize;view.ringColor=Presenter.color(ringHex);view.focusLabel=combos["focus"]?.label ?? "⌃⌥F";view.needsDisplay=true
-        status.button?.title=focus ? String(format:" %.1f× ◉",Double(scale)) : String(format:" %.1f×",Double(scale))
+        let now=CFAbsoluteTimeGetCurrent()
+        if now-raisedAt>0.25 || window?.isVisible != true { window?.orderFrontRegardless(); raisedAt=now }
+        let here=CGPoint(x:point.x-screen.frame.minX,y:point.y-screen.frame.minY), label=combos["focus"]?.label ?? "⌃⌥F"
+        // 원래 크기이고 집중 모드가 아니면 이 화면에 그릴 것은 안내 글뿐이다. 바뀐 것이 없으면 다시 그리지 않는다.
+        let still=scale<=1 && !focus && view.scale==scale && !view.focus && view.focusLabel==label
+        view.pointer=here;pointerNow=here;view.scale=scale;view.focus=focus;view.focusRadius=focusRadius;view.dim=focusDim;view.focusLabel=label
+        if !still { view.needsDisplay=true }
+        // 메뉴 막대 글씨는 바뀔 때만 건드린다. 같은 글이라도 넣을 때마다 메뉴 막대를 다시 그린다.
+        let title=focus ? String(format:" %.1f× ◉",Double(scale)) : String(format:" %.1f×",Double(scale))
+        if status.button?.title != title { status.button?.title=title }
     }
     // 커서가 있는 모니터로 발표를 옮긴다. 옮길 것이 있으면 true.
     func followMouse(_ point: NSPoint) -> Bool {
@@ -795,7 +846,7 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
         CGDisplayShowCursor(displayID)
         if let tap=tap{CGEvent.tapEnable(tap:tap,enable:false);CFMachPortInvalidate(tap)};tap=nil
         if let source=tapSource{CFRunLoopRemoveSource(CFRunLoopGetMain(),source,.commonModes)};tapSource=nil
-        window?.vanish();window=nil;view=nil;clearParked()
+        window?.vanish();window=nil;view=nil;ring?.vanish();ring=nil;clearParked()
         publishState()
         if let stream=stream{Task{try? await stream.stopCapture()}};stream=nil;status?.button?.title=status?.button?.image==nil ? "다있쌤 ↗" : ""
     }
@@ -990,8 +1041,8 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
         if which=="stop" || which=="cancel" { badge?.dismiss(); badge=nil }
     }
     func apply(_ info:[String:String]){
-        if let hex=info["ring"] { ringHex=hex; view?.ringColor=Presenter.color(hex) }
-        if let raw=info["ringSize"], let value=Double(raw) { ringSize=CGFloat(max(12,min(160,value))); view?.pointerSize=ringSize }
+        if let hex=info["ring"] { ringHex=hex }
+        if let raw=info["ringSize"], let value=Double(raw) { ringSize=CGFloat(max(12,min(160,value))) }
         if let raw=info["dim"], let value=Double(raw) { focusDim=CGFloat(max(0,min(0.9,value))); view?.dim=focusDim }
         if let raw=info["blur"], let value=Double(raw) { blurLevel=CGFloat(max(2,min(30,value))); view?.blurImage=nil }
         if let raw=info["keys"] { setHotkeys(raw) }
@@ -1216,7 +1267,7 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
     }
     @MainActor func beginSnip(save: Bool=false, ticket: String="") async {
         // 이미 고르는 중이면 새 표는 곧바로 ‘그만둠’ 으로 알린다(확장이 기다리다 멈추지 않게).
-        guard snip==nil else { reportSnip(ticket,""); return }
+        guard snip==nil, !snipping else { reportSnip(ticket,""); return }
         guard CGPreflightScreenCaptureAccess() else {
             CGRequestScreenCaptureAccess()
             tell("화면 기록 권한을 허용해 주세요")
@@ -1229,6 +1280,7 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
             reportSnip(ticket,"")
             return
         }
+        snipping=true
         snipSave=save
         snipTicket=save ? ticket : ""
         // 확대 중이면 눈에 보이는 위치와 실제 화면 좌표가 어긋난다. 조각 내는 동안만 원래 크기로 돌린다.
@@ -1236,7 +1288,7 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
         if active {
             scale=1
             if focus { focus=false; view?.focus=false; view?.blurImage=nil }
-            view?.ready=false; window?.orderOut(nil); publishState()
+            view?.ready=false; window?.orderOut(nil); ring?.orderOut(nil); publishState()
             for stage in parked.values { stage.view.ready=false; stage.window.orderOut(nil) }
         }
         var made:[(SnipOverlay,NSScreen)]=[]
@@ -1256,8 +1308,10 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
             panel.setFrame(screen.frame,display:false)
             made.append((panel,screen))
         }
+        snipping=false
         guard !made.isEmpty else {
-            restoreAfterSnip(); tell("화면을 읽지 못했습니다 · 화면 기록 권한을 확인해 주세요"); return
+            // 표를 들고 기다리는 확장에도 끝났다고 알린다. 알리지 않으면 사이드바가 몇 분 동안 기다린다.
+            endSnip(); tell("화면을 읽지 못했습니다 · 화면 기록 권한을 확인해 주세요"); return
         }
         // 한 대라도 못 읽으면 그 모니터에서는 고를 수 없다. 조용히 넘어가지 않는다.
         if made.count < NSScreen.screens.count {
@@ -1324,7 +1378,7 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
 
 // MARK: 화면 조각 핀 (Snipaste 의 붙이기)
 // 잘라낸 그림을 늘 위에 뜨는 작은 창으로 띄운다. 발표 기능과 부딪히지 않게 두 가지를 지킨다.
-//  1) 핀은 발표 오버레이보다 위 레벨에 둔다. 확대·집중 모드에서도 가려지지 않는다.
+//  1) 핀은 발표 오버레이보다 위 레벨에 둔다. 확대·집중 모드에서도 가려지지 않는다. 포인터 원(RingWindow)만 핀보다 위다.
 //  2) 핀은 사용자의 화면 녹화에 담긴다(v0.36.3). 확대 화면 안에 겹쳐 그려지거나 스스로를
 //     찍는 되먹임(v0.5.2 의 재캡처 증상)은 확대용 SCContentFilter 가 이 앱의 창을 빼서 막는다.
 //     예전에는 창마다 sharingType = .none 을 걸어 막았는데, 그러면 녹화 영상에도 안 남았다.
@@ -1336,6 +1390,8 @@ enum Pin {
     static let grip: CGFloat = 15
     static var level: NSWindow.Level { NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue+2) }
     static var snipLevel: NSWindow.Level { NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue+3) }
+    // 포인터 원은 핀보다 위다. 핀 위로 가도 어디를 가리키는지 보여야 한다(사용자 보고).
+    static var ringLevel: NSWindow.Level { snipLevel }
     static let lime = NSColor(calibratedRed:0.87,green:0.95,blue:0.61,alpha:1)
     static let deep = NSColor(calibratedRed:0.06,green:0.20,blue:0.16,alpha:1)
     // 손가락 아이콘 대신 글자를 쓴다. 그림 파일을 따로 넣지 않기 위해서다.
@@ -1388,17 +1444,51 @@ final class PinView: NSView {
     var hovering = false
     var note = ""
     var noteUntil: CFAbsoluteTime = 0
+    // 도구 줄에서 마우스가 올라간 단추와, 지우개가 있는 자리
+    var hover: Int?
+    var rubAt: NSPoint?
+    // 그리는 동안 그림과 이미 그린 표시를 한 번 그려 두는 종이. 새 획을 긋는 동안 이것을 붙이기만 한다.
+    var sheet: (rep: NSBitmapImageRep, size: NSSize, scale: CGFloat, turn: Int)?
     override var isOpaque: Bool { false }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for area in trackingAreas { removeTrackingArea(area) }
-        addTrackingArea(NSTrackingArea(rect:bounds,options:[.mouseEnteredAndExited,.activeAlways,.inVisibleRect],owner:self,userInfo:nil))
+        addTrackingArea(NSTrackingArea(rect:bounds,options:[.mouseEnteredAndExited,.mouseMoved,.activeAlways,.inVisibleRect],owner:self,userInfo:nil))
     }
     override func mouseEntered(with event: NSEvent) { hovering=true; needsDisplay=true }
-    override func mouseExited(with event: NSEvent) { hovering=false; needsDisplay=true }
-    var box: NSRect { bounds.insetBy(dx:Pin.edge,dy:Pin.edge) }
+    override func mouseExited(with event: NSEvent) { hovering=false; hover=nil; rubAt=nil; needsDisplay=true }
+    override func mouseMoved(with event: NSEvent) {
+        guard let pin=owner, pin.drawing else { return }
+        point(at:convert(event.locationInWindow,from:nil),pin)
+    }
+    // 단추 위면 그 단추의 이름을, 지우개면 닿는 크기를 보여 준다. 달라질 때만 다시 그린다.
+    func point(at place: NSPoint,_ pin: PinWindow) {
+        let over=pin.inkHits().firstIndex{ $0.0.contains(place) }
+        let mark=(pin.tool == .eraser && !pin.picking && box.contains(place)) ? place : nil
+        if over != hover || mark != rubAt { hover=over; rubAt=mark; needsDisplay=true }
+    }
+    // 그림이 놓이는 네모. 그리는 동안에는 그림 아래에 도구 줄이 붙으므로 창보다 작다.
+    var box: NSRect {
+        let area=bounds.insetBy(dx:Pin.edge,dy:Pin.edge)
+        guard let pin=owner, pin.desk>0 else { return area }
+        let wide=min(area.width,pin.picture.width)
+        return NSRect(x:round(area.midX-wide/2),y:area.minY+pin.desk,width:wide,height:area.height-pin.desk)
+    }
+    func paper(_ pin: PinWindow) -> NSBitmapImageRep? {
+        let box=self.box, scale=window?.backingScaleFactor ?? 2
+        if let now=sheet, now.size==box.size, now.scale==scale, now.turn==pin.inkTurn { return now.rep }
+        let whole=NSRect(origin:.zero,size:box.size)
+        guard let rep=bitmapImageRepForCachingDisplay(in:whole), let context=NSGraphicsContext(bitmapImageRep:rep) else { return nil }
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current=context
+        NSColor.white.setFill(); whole.fill()
+        pin.shown.draw(in:whole,from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:[.interpolation:NSImageInterpolation.high])
+        pin.paintSettled(in:whole)
+        context.flushGraphics(); NSGraphicsContext.restoreGraphicsState()
+        sheet=(rep:rep,size:box.size,scale:scale,turn:pin.inkTurn)
+        return rep
+    }
     var glyphs: [String] { owner?.cropping == true ? Pin.cropTools : Pin.tools }
     // 작은 핀에서는 단추가 다 들어가지 않는다. 들어가는 만큼만 그린다.
     func toolRects() -> [NSRect] {
@@ -1412,7 +1502,13 @@ final class PinView: NSView {
         for _ in 0..<fits { boxes.append(NSRect(x:x,y:y,width:side,height:side)); x += side+gap }
         return boxes
     }
-    func flash(_ text: String) { note=text; noteUntil=CFAbsoluteTimeGetCurrent()+1.6; needsDisplay=true }
+    func flash(_ text: String) {
+        note=text; noteUntil=CFAbsoluteTimeGetCurrent()+1.6; needsDisplay=true
+        // 시간이 지나면 스스로 지운다. 예전에는 마우스가 다시 지나갈 때까지 남아 있었다.
+        DispatchQueue.main.asyncAfter(deadline:.now()+1.7) { [weak self] in
+            if let me=self, !me.note.isEmpty, CFAbsoluteTimeGetCurrent()>=me.noteUntil { me.note=""; me.needsDisplay=true }
+        }
+    }
     override func draw(_ dirtyRect: NSRect) {
         guard let pin=owner else { return }
         let outline = NSBezierPath(roundedRect:box,xRadius:5,yRadius:5)
@@ -1423,12 +1519,17 @@ final class PinView: NSView {
         } else {
             NSGraphicsContext.saveGraphicsState()
             outline.addClip()
-            NSColor.white.setFill(); box.fill()
-            pin.shown.draw(in:box,from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,
-                           hints:[.interpolation:NSImageInterpolation.high])
-            pin.paintMarks(in:box)
+            if pin.drawing, let rep=paper(pin) {
+                rep.draw(in:box)
+                if let index=pin.aside, index<pin.marks.count { pin.paint(pin.marks[index],in:box) }
+                if let mark=pin.live { pin.paint(mark,in:box) }
+            } else {
+                NSColor.white.setFill(); box.fill()
+                pin.shown.draw(in:box,from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,
+                               hints:[.interpolation:NSImageInterpolation.high])
+                pin.paintMarks(in:box)
+            }
             if pin.cropping { drawCrop(pin) }
-            if pin.drawing { drawInk(pin) }
             NSGraphicsContext.restoreGraphicsState()
         }
         // 클릭 통과 중인 핀은 눌러도 반응하지 않는다. 테두리 색으로 그 사실을 계속 보여 준다.
@@ -1436,6 +1537,8 @@ final class PinView: NSView {
                    : pin.through ? NSColor(calibratedRed:0.99,green:0.71,blue:0.25,alpha:0.95)
                                  : Pin.lime.withAlphaComponent(0.95)
         border.setStroke(); outline.lineWidth=Pin.edge; outline.stroke()
+        // 손잡이와 도구 줄은 그림 바깥에도 걸치므로 그림 모양으로 자르지 않고 그린다.
+        if pin.drawing { drawInk(pin); return }
         if (hovering || pin.cropping) && !pin.folded && !pin.through && !pin.drawing {
             let boxes=toolRects()
             for (index,rect) in boxes.enumerated() {
@@ -1520,25 +1623,32 @@ final class PinView: NSView {
                 ("✕" as NSString).draw(at:NSPoint(x:drop.minX+3,y:drop.minY+1),withAttributes:mark)
             }
         }
-
-        let strip=NSRect(x:box.minX,y:box.minY,width:box.width,height:60)
-        NSColor.black.withAlphaComponent(0.55).setFill(); strip.fill()
+        if let at=rubAt {
+            let ring=NSBezierPath(ovalIn:NSRect(x:at.x-Ink.rub,y:at.y-Ink.rub,width:Ink.rub*2,height:Ink.rub*2))
+            NSColor.white.withAlphaComponent(0.55).setFill(); ring.fill()
+            Pin.deep.setStroke(); ring.lineWidth=1.5; ring.stroke()
+        }
+        let strip=NSRect(x:Pin.edge,y:Pin.edge,width:bounds.width-Pin.edge*2,height:Ink.strip.height-3)
+        NSColor(calibratedRed:0.05,green:0.14,blue:0.11,alpha:0.95).setFill()
+        NSBezierPath(roundedRect:strip,xRadius:6,yRadius:6).fill()
         let style=NSMutableParagraphStyle(); style.alignment = .center
-        for (rect,act) in pin.inkHits() {
-            var on=false, face=NSColor.white, back=NSColor.white.withAlphaComponent(0.16)
-            var glyph="", isColor=false
+        let hits=pin.inkHits()
+        for (index,(rect,act)) in hits.enumerated() {
+            var on=false, face=NSColor.white, back=NSColor.white.withAlphaComponent(index==hover ? 0.32 : 0.16)
+            var glyph="", isColor=false, icon: Mark.Kind?
             switch act {
             case .pick:
                 on = pin.picking
                 glyph="↖"
             case .tool(let kind):
                 on = !pin.picking && pin.tool==kind
-                glyph = Ink.tools.first(where:{$0.0==kind})?.1 ?? "?"
+                glyph = Ink.tools.first(where:{$0.0==kind})?.1 ?? ""
+                if glyph.isEmpty { icon=kind }
             case .color(let index):
                 back=Ink.inks[index]; on = pin.inkIndex==index; isColor=true
             case .heft(let index):
                 on = pin.heftIndex==index; glyph = ["·","•","●"][index]
-            case .undo: glyph="↶"
+            case .undo: glyph="↶"; if pin.past.isEmpty { face=NSColor.white.withAlphaComponent(0.35) }
             case .done: glyph="✓ 마침"; back=Pin.lime; face=Pin.deep
             case .cancel: glyph="⌫"
             }
@@ -1553,12 +1663,22 @@ final class PinView: NSView {
                 }
                 Pin.deep.setStroke(); chip.lineWidth=1.5; chip.stroke()
             }
+            if let icon=icon { Ink.paintIcon(icon,in:rect,face:on ? Pin.deep : face) }
             if !glyph.isEmpty {
                 (glyph as NSString).draw(in:NSRect(x:rect.minX,y:rect.midY-8,width:rect.width,height:16),
                     withAttributes:[.font:NSFont.boldSystemFont(ofSize:glyph.count>2 ? 11 : 13),
                                     .foregroundColor:(on ? Pin.deep : face),.paragraphStyle:style])
             }
         }
+        // 맨 아랫줄 안내: 올려 둔 단추 > 방금 한 일 > 지금 도구. 그림 위에 글을 띄우지 않는다.
+        let fresh = !note.isEmpty && CFAbsoluteTimeGetCurrent()<noteUntil
+        let text: String
+        if let index=hover, index<hits.count { text=Ink.hint(hits[index].1) }
+        else if fresh { text=note }
+        else { text=Ink.hint(pin.picking ? .pick : .tool(pin.tool)) }
+        let line=NSMutableParagraphStyle(); line.lineBreakMode = .byTruncatingTail
+        (text as NSString).draw(in:NSRect(x:strip.minX+6,y:strip.minY+2,width:strip.width-12,height:16),
+            withAttributes:[.font:NSFont.systemFont(ofSize:11),.foregroundColor:NSColor.white.withAlphaComponent(0.92),.paragraphStyle:line])
     }
     override func mouseDown(with event: NSEvent) {
         guard let pin=owner else { return }
@@ -1569,20 +1689,25 @@ final class PinView: NSView {
         if pin.drawing {
             // 그리는 중에도 옮길 수 있어야 한다. ⌘ 을 누른 채 끌면 그린 그대로 따라온다.
             if event.modifierFlags.contains(.command) { pin.performDrag(with:event); return }
+            pin.toned=nil
             for (rect,act) in pin.inkHits() where rect.contains(point) { pin.inkTap(act); return }
             if pin.picking {
                 // 고른 것의 모퉁이를 잡으면 크기, 안쪽을 잡으면 이동, 빈 곳이면 고르기 해제.
-                for (corner,grip) in pin.cornerGrips().enumerated() where grip.contains(point) {
-                    if let index=pin.chosen {
-                        pin.stretching=(index:index,corner:corner,box:pin.markBox(pin.marks[index]))
-                        return
+                if let index=pin.chosen, index<pin.marks.count {
+                    for (corner,grip) in pin.cornerGrips().enumerated() where grip.contains(point) {
+                        pin.remember(); pin.aside=index
+                        pin.stretching=(index:index,corner:corner,box:pin.markBox(pin.marks[index]),origin:pin.marks[index]); return
                     }
                 }
                 if let drop=pin.chosenDropGrip(), drop.contains(point) { pin.dropChosen(); return }
-                guard let index=pin.markHit(point) else { pin.chosen=nil; pin.canvas?.needsDisplay=true; return }
-                pin.chosen=index
-                pin.shifting=(index:index,grab:point,box:pin.markBox(pin.marks[index]))
-                pin.canvas?.needsDisplay=true
+                guard box.contains(point), let index=pin.markHit(point) else {
+                    pin.chosen=nil; needsDisplay=true
+                    if !box.contains(point) { pin.performDrag(with:event) }
+                    return
+                }
+                pin.chosen=index; pin.remember(); pin.aside=index
+                pin.shifting=(index:index,grab:point,origin:pin.marks[index],moved:false)
+                needsDisplay=true
                 return
             }
             if let drop=pin.dropGrip(), drop.contains(point) { pin.dropEditing(); return }
@@ -1590,6 +1715,8 @@ final class PinView: NSView {
             if let grip=pin.sizeGrip(), grip.contains(point), let index=pin.editing, index < pin.marks.count {
                 pin.sizing=(index:index,grab:point,size:pin.marks[index].size); return
             }
+            // 도구 줄의 빈 곳과 그림 바깥은 그리는 곳이 아니다. 끌면 핀이 옮겨진다.
+            if !box.contains(point) { pin.performDrag(with:event); return }
             // 이미 쓴 글을 누르면 고쳐 쓰고, 끌면 옮긴다.
             if pin.tool == .text, var index=pin.textHit(point) {
                 // 빈 글상자를 닫으면 그 표시가 지워져 뒤의 번호가 한 칸씩 당겨진다. 다시 찾는다.
@@ -1597,6 +1724,7 @@ final class PinView: NSView {
                     pin.closeEditor(keep:true)
                     guard let again=pin.textHit(point) else { pin.inkBegin(at:point); return }
                     index=again
+                    pin.remember()
                 }
                 pin.moving=(index:index,grab:point,from:pin.marks[index].from); return
             }
@@ -1627,31 +1755,32 @@ final class PinView: NSView {
         guard let pin=owner else { return }
         let point=convert(event.locationInWindow,from:nil)
         if pin.drawing {
+            if pin.tool == .eraser { self.point(at:point,pin) }
             if let job=pin.stretching {
-                let here=pin.toImage(point)
-                var box=job.box
+                let here=pin.toImage(point), box=job.box
                 // 잡은 모퉁이의 맞은편은 고정. 0 왼아래 1 오른아래 2 왼위 3 오른위
-                let fixedX = (job.corner==0 || job.corner==2) ? box.maxX : box.minX
-                let fixedY = (job.corner==0 || job.corner==1) ? box.maxY : box.minY
-                box=NSRect(x:min(fixedX,here.x),y:min(fixedY,here.y),
-                           width:abs(here.x-fixedX),height:abs(here.y-fixedY))
-                pin.stretchMark(job.index,from:pin.markBox(pin.marks[job.index]),to:box)
-                pin.canvas?.needsDisplay=true; return
+                let anchor=NSPoint(x:(job.corner==0 || job.corner==2) ? box.maxX : box.minX,
+                                   y:(job.corner==0 || job.corner==1) ? box.maxY : box.minY)
+                let fresh=NSRect(x:min(anchor.x,here.x),y:min(anchor.y,here.y),width:abs(here.x-anchor.x),height:abs(here.y-anchor.y))
+                pin.stretchMark(job.index,origin:job.origin,from:box,to:fresh,anchor:anchor)
+                needsDisplay=true; return
             }
             if let job=pin.shifting {
+                // 늘 처음 자리에서 셈한다. 조금 떨린 것은 옮긴 것으로 치지 않는다.
+                guard job.moved || abs(point.x-job.grab.x)>2 || abs(point.y-job.grab.y)>2, job.index<pin.marks.count else { return }
                 let a=pin.toImage(job.grab), b=pin.toImage(point)
+                pin.shifting?.moved=true
+                pin.marks[job.index]=job.origin
                 pin.shiftMark(job.index,by:NSPoint(x:b.x-a.x,y:b.y-a.y))
-                pin.shifting=(index:job.index,grab:point,box:job.box)
-                pin.canvas?.needsDisplay=true; return
+                needsDisplay=true; return
             }
             if let job=pin.sizing {
                 // 오른쪽·아래로 끌수록 커진다.
                 let step=(point.x-job.grab.x)-(point.y-job.grab.y)
                 pin.setTextSize(job.index,to:job.size+step*0.6); return
             }
-            if var job=pin.moving {
+            if let job=pin.moving {
                 let a=pin.toImage(job.grab), b=pin.toImage(point)
-                if abs(point.x-job.grab.x)>2 || abs(point.y-job.grab.y)>2 { job.grab=job.grab; pin.moving=job }
                 pin.moveText(job.index,to:NSPoint(x:job.from.x+b.x-a.x,y:job.from.y+b.y-a.y)); return
             }
             pin.inkMove(to:point); return
@@ -1664,15 +1793,14 @@ final class PinView: NSView {
         let point=convert(event.locationInWindow,from:nil)
         if pin.drawing {
             if let job=pin.stretching {
-                pin.stretching=nil; pin.remakeTile(job.index); return
+                pin.stretching=nil; pin.aside=nil; pin.remakeTile(job.index); pin.settle(); return
             }
             if let job=pin.shifting {
-                pin.shifting=nil; pin.remakeTile(job.index)
-                // 글상자는 제자리에서 떼면 고쳐 쓰기로 들어간다.
-                if abs(point.x-job.grab.x)<3, abs(point.y-job.grab.y)<3,
-                   job.index < pin.marks.count, pin.marks[job.index].kind == .text {
-                    pin.openEditor(job.index)
-                }
+                pin.shifting=nil; pin.aside=nil
+                if job.moved { pin.remakeTile(job.index) }
+                pin.settle()
+                // 글상자는 제자리에서 떼면 고쳐 쓰기로 들어간다. 옮긴 뒤에 열리면 안 된다.
+                if !job.moved, job.index < pin.marks.count, pin.marks[job.index].kind == .text { pin.openEditor(job.index) }
                 return
             }
             if pin.sizing != nil { pin.sizing=nil; return }
@@ -1680,7 +1808,11 @@ final class PinView: NSView {
                 pin.moving=nil
                 // 제자리에서 뗐으면 옮긴 것이 아니라 고쳐 쓰겠다는 뜻이다.
                 let still=abs(point.x-job.grab.x)<3 && abs(point.y-job.grab.y)<3
-                if still && pin.editing != job.index { pin.openEditor(job.index) }
+                if pin.editing != job.index {
+                    if still, job.index<pin.marks.count { pin.marks[job.index].from=job.from }
+                    pin.settle()
+                    if still { pin.openEditor(job.index) }
+                }
                 return
             }
             pin.inkFinish(); return
@@ -1710,12 +1842,18 @@ final class PinView: NSView {
             switch event.keyCode {
             // 나가는 길은 모두 '그린 것을 남기고' 나간다. 그래야 그대로 옮길 수 있다.
             case 36,76,53: pin.endDraw(keep:true)     // Return · Enter · Esc
-            case 6: if !pin.marks.isEmpty { pin.marks.removeLast() }   // z 되돌리기
-            case 35: pin.tool = .pen                  // p
-            case 31: pin.tool = .ellipse              // o
-            case 37: pin.tool = .line                 // l
-            case 46: pin.tool = .mosaic               // m
-            case 17: pin.tool = .text                 // t
+            // 도구는 단추와 같은 길로 고른다. 예전에는 ↖ 고르기 중에 키를 눌러도 고르기가 풀리지 않았다.
+            case 6: pin.undo()                        // z 되돌리기
+            case 9: pin.inkTap(.pick)                 // v
+            case 35: pin.inkTap(.tool(.pen))          // p
+            case 37: pin.inkTap(.tool(.line))         // l
+            case 0: pin.inkTap(.tool(.arrow))         // a
+            case 31: pin.inkTap(.tool(.ellipse))      // o
+            case 15: pin.inkTap(.tool(.rect))         // r
+            case 46: pin.inkTap(.tool(.mosaic))       // m
+            case 17: pin.inkTap(.tool(.text))         // t
+            case 8: pin.inkTap(.tool(.stamp))         // c
+            case 14: pin.inkTap(.tool(.eraser))       // e
             default: super.keyDown(with:event)
             }
             pin.canvas?.needsDisplay=true
@@ -1765,7 +1903,7 @@ final class InkText: NSTextView {
 final class PinWindow: NSPanel {
     var source: NSImage
     // 회전·뒤집기를 미리 적용해 둔 그림. 화면에 그리는 것도 자르는 것도 모두 이것을 기준으로 한다.
-    var shown: NSImage
+    var shown: NSImage { didSet { inkTurn+=1 } }
     weak var host: Presenter?
     var zoom: CGFloat = 1
     var turns = 0
@@ -1778,18 +1916,31 @@ final class PinWindow: NSPanel {
     var grabbed = -1            // -1 없음, 0~3 모퉁이, 4 안쪽 이동, 5 새로 그리기
     // 조각 위에 그리기
     var drawing = false
-    var marks: [Mark] = []
+    // 끌고 있는 표시(aside)는 종이에 없으므로, 그것이 바뀌는 동안에는 종이를 다시 만들지 않는다.
+    var marks: [Mark] = [] { didSet { if aside == nil { inkTurn+=1 } } }
     var live: Mark? = nil
-    var typing: Int? = nil        // 남겨 둔다: 옛 흐름이 참조한다
+    var aside: Int? = nil { didSet { if aside != oldValue { inkTurn+=1 } } }
+    // 종이(PinView.sheet)를 다시 만들어야 하는지 가리는 번호. 그림이나 표시가 바뀌면 올라간다.
+    var inkTurn = 0
+    // 되돌리기. 바꾸기 전 모습을 통째로 담는다(값 형식이라 바뀌지 않은 것은 나눠 쓴다).
+    var past: [[Mark]] = []
+    // 마지막으로 그려 넣은 그림과 그 전 그림 · 표시. 다시 그리기로 들어가면 이어서 고칠 수 있다.
+    var baked: (base:NSImage, flat:NSImage, marks:[Mark])? = nil
+    // 도구 줄을 붙이느라 비키거나 줄이기 전의 크기와 자리
+    var home: (zoom:CGFloat, centre:NSPoint, begun:NSPoint)? = nil
+    var desk: CGFloat = 0         // 지금 창 아래에 붙어 있는 도구 줄의 높이
+    var rubbing: NSPoint? = nil   // 지우개가 지나온 마지막 자리(그림 좌표)
+    var toned: Int? = nil         // 색 고르개로 칠하고 있는 표시
+    var palette = false           // 이 핀이 색 고르개를 열었는지
     var editor: InkText? = nil
-    var editing: Int? = nil       // 지금 고쳐 쓰는 글상자
+    var editing: Int? = nil { didSet { if editing != oldValue { inkTurn+=1 } } }   // 지금 고쳐 쓰는 글상자
     var textTop = NSPoint.zero    // 글상자의 왼쪽 위 (화면 좌표). 줄이 늘면 아래로 자란다.
     var moving: (index:Int, grab:NSPoint, from:NSPoint)? = nil
     // 고르기. 이미 그린 것을 눌러 고르고, 끌어 옮기고, 모퉁이로 크기를 바꾸고, 지운다.
     var picking = false
     var chosen: Int? = nil
-    var shifting: (index:Int, grab:NSPoint, box:NSRect)? = nil
-    var stretching: (index:Int, corner:Int, box:NSRect)? = nil
+    var shifting: (index:Int, grab:NSPoint, origin:Mark, moved:Bool)? = nil
+    var stretching: (index:Int, corner:Int, box:NSRect, origin:Mark)? = nil
     var sizing: (index:Int, grab:NSPoint, size:CGFloat)? = nil
     var tool: Mark.Kind = .pen
     var inkIndex = 0
@@ -1821,18 +1972,28 @@ final class PinWindow: NSPanel {
     override var canBecomeMain: Bool { false }
     var canvas: PinView? { contentView as? PinView }
     var natural: NSSize { shown.size }
-    func rebuild() {
+    func rebuild(centre: NSPoint? = nil) {
         shown=Pin.turned(source,turns:turns,flipped:flipped)
-        refresh()
+        layout(centre:centre); canvas?.needsDisplay=true
     }
+    // 그림이 화면에서 차지하는 크기와 가운데. 도구 줄은 셈에 넣지 않는다.
+    var picture: NSSize { NSSize(width:round(max(Pin.minSide,natural.width*zoom)),height:round(max(Pin.minSide,natural.height*zoom))) }
+    var pictureCentre: NSPoint { NSPoint(x:frame.midX,y:frame.midY+desk/2) }
     func layout(centre: NSPoint? = nil) {
-        let wide=max(Pin.minSide,natural.width*zoom)+Pin.edge*2
-        let tall=max(Pin.minSide,natural.height*zoom)+Pin.edge*2
-        let size=folded ? NSSize(width:220,height:32) : NSSize(width:wide,height:tall)
-        let middle=centre ?? NSPoint(x:frame.midX,y:frame.midY)
-        var next=NSRect(x:round(middle.x-size.width/2),y:round(middle.y-size.height/2),width:round(size.width),height:round(size.height))
-        // 핀이 화면 밖으로 완전히 나가면 다시 잡을 수 없다. 늘 일부는 보이게 끌어 둔다.
-        if let screen=NSScreen.screens.first(where:{$0.frame.intersects(next)}) ?? NSScreen.main {
+        let middle=centre ?? pictureCentre
+        desk = drawing && !folded ? Ink.strip.height : 0
+        let pic=picture
+        let size=folded ? NSSize(width:220,height:32)
+                        : NSSize(width:max(pic.width,desk>0 ? Ink.strip.width : 0)+Pin.edge*2,height:pic.height+desk+Pin.edge*2)
+        var next=NSRect(x:round(middle.x-size.width/2),y:round(middle.y-(size.height+desk)/2),width:size.width,height:size.height)
+        if desk>0 {
+            // 그리는 동안에는 도구 줄까지 다 보여야 한다. 그림이 있는 모니터 안으로 들인다.
+            if let room=(NSScreen.screens.first(where:{$0.frame.contains(middle)}) ?? NSScreen.main)?.visibleFrame {
+                next.origin.x=max(room.minX,min(next.origin.x,room.maxX-next.width))
+                next.origin.y=max(room.minY,min(next.origin.y,room.maxY-next.height))
+            }
+        } else if let screen=NSScreen.screens.first(where:{$0.frame.intersects(next)}) ?? NSScreen.main {
+            // 핀이 화면 밖으로 완전히 나가면 다시 잡을 수 없다. 늘 일부는 보이게 끌어 둔다.
             let room=screen.visibleFrame
             next.origin.x=min(max(next.origin.x,room.minX-next.width+60),room.maxX-60)
             next.origin.y=min(max(next.origin.y,room.minY-next.height+60),room.maxY-40)
@@ -1853,9 +2014,12 @@ final class PinWindow: NSPanel {
     func reset() { zoom=1; turns=0; flipped=false; setShade(1); setThrough(false); folded=false; cropping=false; rebuild() }
     func toggleFold() { if cropping || drawing { return }; folded = !folded; refresh() }
     func setThrough(_ wanted: Bool) {
+        // 그리는 중에 밖에서(단축키 · 사이드바) 켜도 그린 것은 남긴다. 예전에는 말없이 버렸고 글상자도 화면에 남았다.
+        // 그림에 넣지 못해 아직 그리는 중이면 켜지 않는다. 켜면 그린 것을 살릴 단추를 누를 수 없다.
+        if wanted { endDraw(keep:true); if drawing { return } }
         through=wanted; ignoresMouseEvents=wanted
         // 통과를 켜면 이 핀은 더 이상 클릭을 받지 않는다. 되돌리는 길을 반드시 알려 준다.
-        if wanted { cropping=false; drawing=false; marks=[]; canvas?.flash("클릭 통과 켜짐 · 휠로 투명도 · 사이드바나 메뉴에서 해제") }
+        if wanted { cropping=false; canvas?.flash("클릭 통과 켜짐 · 휠로 투명도 · 사이드바나 메뉴에서 해제") }
         canvas?.needsDisplay=true
         // 핀에서 직접 켜고 끈 것도 사이드바 셈과 휠 가로채기에 반영되어야 한다.
         host?.publishState()
@@ -1918,7 +2082,7 @@ final class PinWindow: NSPanel {
                            width:area.width*across,height:area.height*down)
         guard let piece=Pin.cut(shown,to:inImage) else { canvas?.flash("자르지 못했습니다"); return }
         // 자른 결과가 새 원본이 된다. 회전은 이미 반영되어 있으므로 되돌린다.
-        source=piece; turns=0; flipped=false; cropping=false; grabbed = -1
+        source=piece; turns=0; flipped=false; cropping=false; grabbed = -1; baked=nil
         rebuild()
         canvas?.flash("잘랐습니다 · \(Int(inImage.width))×\(Int(inImage.height))")
     }
@@ -1942,7 +2106,7 @@ final class PinWindow: NSPanel {
         add("모퉁이로 잘라내기 (x)") { [weak self] in self?.beginCrop() }
         menu.addItem(.separator())
         add("복사 (c)") { [weak self] in self?.copyOut() }
-        add("캐퍼이미지 폴더에 저장 (s)") { [weak self] in self?.saveOut() }
+        add("캡처이미지 폴더에 저장 (s)") { [weak self] in self?.saveOut() }
         menu.addItem(.separator())
         add("왼쪽으로 회전 (1)") { [weak self] in self?.rotate(-1) }
         add("오른쪽으로 회전 (2)") { [weak self] in self?.rotate(1) }
@@ -1957,6 +2121,7 @@ final class PinWindow: NSPanel {
         return menu
     }
     override func close() {
+        dropPalette()
         host?.forget(self)
         orderOut(nil)
         super.close()
@@ -1966,7 +2131,8 @@ final class PinWindow: NSPanel {
 // 표시는 그림 좌표(shown 기준)로 담는다. 그래야 핀을 키우거나 줄여도 같은 자리에 남고,
 // 굽기(flatten)할 때 그대로 그려 넣을 수 있다.
 struct Mark {
-    enum Kind { case pen, ellipse, line, mosaic, text }
+    // eraser 는 도구로만 쓴다. 표시로 남지 않고, 닿은 표시를 지운다.
+    enum Kind { case pen, ellipse, line, mosaic, text, arrow, rect, stamp, eraser }
     var kind: Kind
     var points: [NSPoint] = []
     var from = NSPoint.zero
@@ -1980,6 +2146,118 @@ struct Mark {
     var tile: NSImage? = nil          // 모자이크용으로 미리 잘게 부숴 둔 조각
     var box: NSRect {
         NSRect(x:min(from.x,to.x),y:min(from.y,to.y),width:abs(to.x-from.x),height:abs(to.y-from.y))
+    }
+    // 되돌리기에서 ‘바뀐 것이 없는 걸음’을 가려낸다. 글상자는 자리를 화면 좌표로 갔다 오며 아주 조금 어긋난다.
+    func same(as other: Mark) -> Bool {
+        func near(_ a: NSPoint,_ b: NSPoint) -> Bool { abs(a.x-b.x)<0.5 && abs(a.y-b.y)<0.5 }
+        return kind==other.kind && text==other.text && color==other.color && tints==other.tints
+            && abs(width-other.width)<0.01 && abs(size-other.size)<0.01
+            && near(from,other.from) && near(to,other.to)
+            && points.count==other.points.count && zip(points,other.points).allSatisfy{ near($0,$1) }
+    }
+}
+// 도형 계산만 모은 곳. 창도 화면도 모른다. 윈도우(InkShape)와 숫자와 셈이 같아야 두 앱의 그림이 같다.
+enum InkShape {
+    // 점과 선분 사이의 거리
+    static func gap(_ p: NSPoint,_ a: NSPoint,_ b: NSPoint) -> CGFloat {
+        let dx=b.x-a.x, dy=b.y-a.y, long=dx*dx+dy*dy
+        let t=long==0 ? 0 : max(0,min(1,((p.x-a.x)*dx+(p.y-a.y)*dy)/long))
+        return hypot(p.x-a.x-t*dx,p.y-a.y-t*dy)
+    }
+    // 두 선분 사이의 거리. 엇갈리면 0.
+    static func gap(_ a: NSPoint,_ b: NSPoint,_ c: NSPoint,_ d: NSPoint) -> CGFloat {
+        func side(_ p: NSPoint,_ q: NSPoint,_ r: NSPoint) -> CGFloat { (q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x) }
+        let one=side(a,b,c), two=side(a,b,d), three=side(c,d,a), four=side(c,d,b)
+        if one*two<0 && three*four<0 { return 0 }
+        return min(min(gap(a,c,d),gap(b,c,d)),min(gap(c,a,b),gap(d,a,b)))
+    }
+    // 화살표. 몸통은 촉 안쪽(neck)에서 끝나야 굵은 선의 둥근 끝이 촉 밖으로 삐져나오지 않는다.
+    static func arrow(from a: NSPoint, to b: NSPoint, width: CGFloat, head wanted: CGFloat? = nil)
+        -> (neck: NSPoint, left: NSPoint, right: NSPoint, shaft: CGFloat, half: CGFloat) {
+        let long=hypot(b.x-a.x,b.y-a.y)
+        guard long>0.01 else { return (b,b,b,0,0) }
+        let ux=(b.x-a.x)/long, uy=(b.y-a.y)/long
+        let head=min(long,wanted ?? 8+width*2.6), half=head*0.45
+        let base=NSPoint(x:b.x-ux*head,y:b.y-uy*head)
+        return (NSPoint(x:b.x-ux*head*0.7,y:b.y-uy*head*0.7),
+                NSPoint(x:base.x-uy*half,y:base.y+ux*half),NSPoint(x:base.x+uy*half,y:base.y-ux*half),
+                min(width,head*0.5),half)
+    }
+    // 클릭 표시(손가락). 100 단위 칸에 위에서 아래로 적은 좌표이고, 손끝 tip 이 누르는 자리다.
+    static let tip=NSPoint(x:40,y:34)
+    static let hand:[[CGFloat]]=[[32,70],[32,40],[32,29,48,29,48,40],[48,62],[48,56,61,56,61,63],[61,66],[61,60,73,60,73,67],
+                                 [73,70],[73,64,85,65,85,73],[85,92],[85,108,76,116,62,116],[52,116],[42,116,37,110,32,102],
+                                 [17,82],[12,75,20,68,27,74],[32,79]]
+    static let folds:[[CGFloat]]=[[48,62,48,76],[61,66,61,76],[73,70,73,78]]
+    static let rays:[[CGFloat]]=[[23,34,9,34],[28,22,18,12],[40,17,40,3],[52,22,62,12],[57,34,71,34]]
+    // 글자 크기 한 칸이 손 그림 100 단위의 몇 배인지. 굵기 단추 셋이 36 · 58 · 96 폭이 된다.
+    static func grain(_ size: CGFloat) -> CGFloat { size*0.024 }
+    static func stampBox(_ at: NSPoint, size: CGFloat) -> NSRect {
+        let k=grain(size); return NSRect(x:at.x-34*k,y:at.y-84*k,width:82*k,height:118*k)
+    }
+    static func paintStamp(at: NSPoint, k: CGFloat, ink: NSColor) {
+        func P(_ x: CGFloat,_ y: CGFloat) -> NSPoint { NSPoint(x:at.x+(x-tip.x)*k,y:at.y-(y-tip.y)*k) }
+        let dark=NSColor(calibratedWhite:0.09,alpha:1)
+        let spokes=NSBezierPath(); spokes.lineCapStyle = .round
+        for ray in rays { spokes.move(to:P(ray[0],ray[1])); spokes.line(to:P(ray[2],ray[3])) }
+        // 밝은 색을 골라도 흰 화면에서 보이도록 진한 바탕선을 먼저 긋는다.
+        dark.withAlphaComponent(0.45).setStroke(); spokes.lineWidth=9*k; spokes.stroke()
+        ink.setStroke(); spokes.lineWidth=6*k; spokes.stroke()
+        let body=NSBezierPath(); body.lineJoinStyle = .round
+        body.move(to:P(hand[0][0],hand[0][1]))
+        for step in hand.dropFirst() {
+            if step.count==2 { body.line(to:P(step[0],step[1])) }
+            else { body.curve(to:P(step[4],step[5]),controlPoint1:P(step[0],step[1]),controlPoint2:P(step[2],step[3])) }
+        }
+        body.close()
+        NSColor.white.setFill(); body.fill()
+        dark.setStroke(); body.lineWidth=5*k; body.stroke()
+        let lines=NSBezierPath(); lines.lineCapStyle = .round; lines.lineWidth=3.5*k
+        for fold in folds { lines.move(to:P(fold[0],fold[1])); lines.line(to:P(fold[2],fold[3])) }
+        lines.stroke()
+    }
+    // 표시의 테두리에서 선까지 남겨 둘 여백(그림 좌표)
+    static func pad(_ mark: Mark) -> CGFloat {
+        switch mark.kind {
+        case .text, .stamp: return 0
+        case .pen: return mark.width
+        case .arrow: return max(2,mark.width/2,(8+mark.width*2.6)*0.45)
+        default: return max(2,mark.width/2)
+        }
+    }
+    // 눈에 보이는 선을 따라가는 점들. 지우개와 고르기가 이 선에 닿았는지를 본다.
+    static func trail(_ mark: Mark, box: NSRect) -> [NSPoint] {
+        func corners(_ r: NSRect) -> [NSPoint] {
+            [NSPoint(x:r.minX,y:r.minY),NSPoint(x:r.maxX,y:r.minY),NSPoint(x:r.maxX,y:r.maxY),NSPoint(x:r.minX,y:r.maxY),NSPoint(x:r.minX,y:r.minY)]
+        }
+        switch mark.kind {
+        case .pen: return mark.points
+        case .line: return [mark.from,mark.to]
+        case .arrow:
+            let shape=arrow(from:mark.from,to:mark.to,width:mark.width)
+            return [mark.from,mark.to,shape.left,shape.right,mark.to]
+        case .ellipse:
+            let r=mark.box
+            return (0...48).map { step in
+                let turn=CGFloat(step)*CGFloat.pi/24
+                return NSPoint(x:r.midX+cos(turn)*r.width/2,y:r.midY+sin(turn)*r.height/2)
+            }
+        case .rect: return corners(mark.box)
+        default: return corners(box)
+        }
+    }
+    // a 에서 b 로 문질렀을 때 이 표시에 닿았는가. 빨리 문질러 점이 듬성듬성해도 사이를 놓치지 않는다.
+    static func touches(_ mark: Mark, box: NSRect, from a: NSPoint, to b: NSPoint, reach: CGFloat) -> Bool {
+        // 멀리 있는 것은 네모만 보고 거른다. 긴 펜 자국이 많아도 가볍다.
+        if max(a.x,b.x)<box.minX-reach || min(a.x,b.x)>box.maxX+reach
+            || max(a.y,b.y)<box.minY-reach || min(a.y,b.y)>box.maxY+reach { return false }
+        let solid = mark.kind == .mosaic || mark.kind == .text || mark.kind == .stamp
+        if solid && (box.contains(a) || box.contains(b)) { return true }
+        let path=trail(mark,box:box), far=reach+(solid ? 0 : mark.width/2)
+        guard let first=path.first else { return false }
+        if path.count==1 { return gap(first,a,b)<=far }
+        for step in 1..<path.count where gap(path[step-1],path[step],a,b)<=far { return true }
+        return false
     }
 }
 enum Ink {
@@ -1999,7 +2277,54 @@ enum Ink {
 
     // 굵기와 글자 크기를 한 손잡이로 함께 움직인다.
     static let hefts: [(CGFloat,CGFloat)] = [(2,15),(5,24),(11,40)]
-    static let tools: [(Mark.Kind,String)] = [(.pen,"✎"),(.ellipse,"○"),(.line,"▁"),(.mosaic,"▦"),(.text,"T")]
+    // 도구, 단추 글자, 안내 글. 글자가 빈 것은 paintIcon 이 직접 그린다(글꼴에 따라 달라 보이지 않게).
+    static let tools: [(Mark.Kind,String,String)] = [
+        (.pen,"✎","펜 (p) · 끌어서 그립니다"),
+        (.line,"▁","선 (l) · 끌어서 긋습니다"),
+        (.arrow,"","화살표 (a) · 시작에서 가리킬 곳으로 끕니다"),
+        (.ellipse,"○","원 (o) · 끌어서 두릅니다"),
+        (.rect,"","사각형 (r) · 끌어서 두릅니다"),
+        (.mosaic,"▦","모자이크 (m) · 가릴 곳을 끌어 덮습니다"),
+        (.text,"T","글자 (t) · 쓸 자리를 누릅니다 · Esc 마침"),
+        (.stamp,"","클릭 표시 (c) · 누를 자리를 찍습니다"),
+        (.eraser,"","지우개 (e) · 문지른 표시를 통째로 지웁니다")]
+    // 그림 아래에 붙는 도구 줄의 크기. 단추 두 줄과 안내 한 줄이 들어간다.
+    static let strip = NSSize(width:392,height:72)
+    // 지우개가 닿는 거리(화면 포인트)
+    static let rub: CGFloat = 9
+    static func hint(_ hit: Ink) -> String {
+        switch hit {
+        case .tool(let kind): return tools.first{ $0.0==kind }?.2 ?? ""
+        case .pick: return "고르기 (v) · 끌어 옮기고 모퉁이로 크기 · Delete 지우기"
+        case .color(let index): return index==customIndex ? "다른 색 고르기" : "색 · 고른 표시가 있으면 그 색도 바뀝니다"
+        case .heft: return "굵기 · 글자와 클릭 표시의 크기"
+        case .undo: return "되돌리기 (z)"
+        case .done: return "마침 (Return · Esc) · 그린 것을 그림에 넣습니다"
+        case .cancel: return "모두 지우기 · 되돌리기로 살릴 수 있습니다"
+        }
+    }
+    static func paintIcon(_ kind: Mark.Kind, in rect: NSRect, face: NSColor) {
+        switch kind {
+        case .arrow:
+            let a=NSPoint(x:rect.minX+6,y:rect.minY+6), b=NSPoint(x:rect.maxX-5,y:rect.maxY-5)
+            let shape=InkShape.arrow(from:a,to:b,width:2,head:9)
+            face.setStroke(); face.setFill()
+            let shaft=NSBezierPath(); shaft.lineWidth=2; shaft.lineCapStyle = .round; shaft.move(to:a); shaft.line(to:shape.neck); shaft.stroke()
+            let head=NSBezierPath(); head.move(to:b); head.line(to:shape.left); head.line(to:shape.right); head.close(); head.fill()
+        case .rect:
+            let path=NSBezierPath(rect:rect.insetBy(dx:5,dy:7)); path.lineWidth=2; face.setStroke(); path.stroke()
+        case .stamp:
+            InkShape.paintStamp(at:NSPoint(x:rect.midX-1.2,y:rect.midY+4.2),k:0.165,ink:face)
+        case .eraser:
+            NSGraphicsContext.saveGraphicsState()
+            let turn=NSAffineTransform(); turn.translateX(by:rect.midX,yBy:rect.midY); turn.rotate(byDegrees:45); turn.concat()
+            let body=NSBezierPath(roundedRect:NSRect(x:-8,y:-4,width:16,height:8),xRadius:2,yRadius:2)
+            face.setStroke(); body.lineWidth=1.6; body.stroke()
+            face.setFill(); NSBezierPath(rect:NSRect(x:-8,y:-4,width:6,height:8)).fill()
+            NSGraphicsContext.restoreGraphicsState()
+        default: break
+        }
+    }
 }
 extension PinWindow {
     var inkBox: NSRect { canvas?.box ?? .zero }
@@ -2010,30 +2335,73 @@ extension PinWindow {
         return NSPoint(x:(point.x-box.minX)*shown.size.width/box.width,
                        y:(point.y-box.minY)*shown.size.height/box.height)
     }
+    // 그리다 만 것을 모두 비운다. 들어갈 때와 나올 때 함께 쓴다.
+    func resetInk() {
+        live=nil; editing=nil; moving=nil; sizing=nil; aside=nil
+        picking=false; chosen=nil; shifting=nil; stretching=nil; rubbing=nil; toned=nil
+        past=[]; canvas?.hover=nil; canvas?.rubAt=nil; canvas?.sheet=nil
+    }
     func beginDraw() {
-        guard !through, !folded, !cropping else { return }
-        drawing=true; live=nil; typing=nil; editing=nil; moving=nil; sizing=nil
-        picking=false; chosen=nil; shifting=nil; stretching=nil
-        // 도구 줄이 들어갈 만큼은 넓혀 둔다.
-        // 도구 줄과 색 줄이 모두 들어가는 폭. 색 칸이 7개가 되어 250 으로는 ⌫ 가 잘린다.
-        if inkBox.width < 300 { setZoom(zoom*300/max(1,inkBox.width)) }
+        guard !through, !folded, !cropping, !drawing else { return }
+        let centre=pictureCentre
+        resetInk()
+        // 앞서 그려 넣은 그림 그대로라면 표시를 도로 꺼내 온다. 그래야 지우개 · 고르기가 앞서 그린 것에도 듣는다.
+        if let old=baked, old.flat === source, turns==0, !flipped { source=old.base; shown=old.base; marks=old.marks }
+        else { marks=[] }
+        baked=nil
+        drawing=true
+        // 도구 줄은 그림을 가리지 않게 그림 아래에 붙인다. 예전에는 그림 위에 겹쳐서 아래쪽 60 에는 그릴 수 없었고,
+        // 낮은 핀은 통째로 가려졌다. 화면에 다 들어가지 않을 때만 그리는 동안 조금 줄이고, 마치면 되돌린다.
+        let room=(NSScreen.screens.first{ $0.frame.contains(centre) } ?? NSScreen.main)?.visibleFrame.size ?? NSSize(width:1200,height:800)
+        let fit=min((room.width-Pin.edge*2)/max(1,natural.width),(room.height-Pin.edge*2-Ink.strip.height)/max(1,natural.height))
+        let before=zoom
+        zoom=min(zoom,max(0.05,fit))
+        layout(centre:centre)
+        home=(zoom:before,centre:centre,begun:pictureCentre)
         makeKeyAndOrderFront(nil)
-        canvas?.flash("↖ 고르기로 다시 옮기고 지웁니다 · ⌘ 끌기로 핀 이동 · Esc 나 Return 으로 마침")
+        canvas?.flash("↖ 로 다시 옮기고 지웁니다 · ⌘ 끌기로 핀 이동 · Esc 마침")
         canvas?.needsDisplay=true
     }
     func endDraw(keep: Bool) {
+        guard drawing else { return }
         closeEditor(keep:keep)
-        typing=nil; live=nil; moving=nil; sizing=nil
-        picking=false; chosen=nil; shifting=nil; stretching=nil
-        if keep, !marks.isEmpty, let flat=flatten() {
+        var note: String?
+        if keep, !marks.isEmpty {
+            live=nil
+            // 굽지 못하면 나가지 않는다. 그대로 나가면 그린 것이 말없이 사라진다.
+            guard let flat=flatten() else { canvas?.flash("그림에 넣지 못했습니다 · 다시 눌러 주세요"); return }
             // 그린 것까지 그림 자체에 굽는다. 이제 복사·저장·자르기 모두 그대로 따라온다.
-            source=flat; turns=0; flipped=false; marks=[]
-            drawing=false
-            rebuild()
-            canvas?.flash("그린 내용을 그림에 넣었습니다")
-            return
+            baked=(base:shown,flat:flat,marks:marks)
+            source=flat; turns=0; flipped=false
+            note="그린 내용을 그림에 넣었습니다"
         }
-        marks=[]; drawing=false; canvas?.needsDisplay=true
+        dropPalette()
+        let now=pictureCentre
+        var centre=now
+        if let home=home {
+            zoom=home.zoom
+            // 도구 줄 자리를 내느라 비켜 있었으면 제자리로. 그 사이 끌어 옮겼으면 옮긴 자리에 둔다.
+            if hypot(now.x-home.begun.x,now.y-home.begun.y)<1 { centre=home.centre }
+        }
+        home=nil; marks=[]; drawing=false
+        resetInk()
+        rebuild(centre:centre)
+        if let note=note { canvas?.flash(note) }
+    }
+    // 바꾸기 전에 지금 모습을 담아 두고(remember), 바꾼 뒤 달라진 것이 없으면 도로 뺀다(settle).
+    // 예전 되돌리기는 마지막에 그린 것 하나를 빼기만 해서 옮긴 것 · 지운 것 · 모두 지운 것은 되돌리지 못했다.
+    func remember() { past.append(marks); if past.count>100 { past.removeFirst() } }
+    func settle() {
+        guard let last=past.last, last.count==marks.count, zip(last,marks).allSatisfy({ $0.same(as:$1) }) else { return }
+        past.removeLast()
+    }
+    // 끌고 있던 것을 놓는다. 끄는 도중에 키로 지우거나 되돌리면 번호가 달라져 엉뚱한 표시를 덮어쓸 수 있다.
+    func dropGrab() { live=nil; shifting=nil; stretching=nil; moving=nil; sizing=nil; rubbing=nil; aside=nil }
+    func undo() {
+        dropGrab(); closeEditor(keep:true)
+        guard let last=past.popLast() else { canvas?.flash("되돌릴 것이 없습니다"); return }
+        marks=last; live=nil; chosen=nil
+        canvas?.needsDisplay=true
     }
     func flatten() -> NSImage? {
         guard let cg=shown.cgImage(forProposedRect:nil,context:nil,hints:nil) else { return nil }
@@ -2066,45 +2434,64 @@ extension PinWindow {
         }
         return made
     }
+    // 끌고 있는 표시(aside)와 그리는 중인 표시(live)는 맨 위에 따로 그린다. 나머지는 종이(sheet)에 한 번만 그려 둔다.
     func paintMarks(in box: NSRect) {
+        paintSettled(in:box)
+        if let index=aside, index<marks.count { paint(marks[index],in:box) }
+        if let mark=live { paint(mark,in:box) }
+    }
+    func paintSettled(in box: NSRect) {
+        // 고쳐 쓰는 중인 글상자는 진짜 글상자가 대신 보여 준다. 두 겹으로 보이면 안 된다.
+        for index in marks.indices where index != aside && index != editing { paint(marks[index],in:box) }
+    }
+    func paint(_ mark: Mark, in box: NSRect) {
         guard shown.size.width>0, shown.size.height>0 else { return }
         let sx=box.width/shown.size.width, sy=box.height/shown.size.height
         func P(_ p: NSPoint) -> NSPoint { NSPoint(x:box.minX+p.x*sx,y:box.minY+p.y*sy) }
         func R(_ r: NSRect) -> NSRect { NSRect(x:box.minX+r.minX*sx,y:box.minY+r.minY*sy,width:r.width*sx,height:r.height*sy) }
-        for (index,mark) in (marks + (live.map{[$0]} ?? [])).enumerated() {
-            let pen=mark.color
-            let thick=max(0.5,mark.width*sx)
-            switch mark.kind {
-            case .pen:
-                guard mark.points.count>1 else { break }
-                let path=NSBezierPath(); path.lineWidth=thick; path.lineCapStyle = .round; path.lineJoinStyle = .round
-                path.move(to:P(mark.points[0]))
-                for point in mark.points.dropFirst() { path.line(to:P(point)) }
-                pen.setStroke(); path.stroke()
-            case .ellipse:
-                let path=NSBezierPath(ovalIn:R(mark.box)); path.lineWidth=thick
-                pen.setStroke(); path.stroke()
-            case .line:
-                let path=NSBezierPath(); path.lineWidth=thick; path.lineCapStyle = .round
-                path.move(to:P(mark.from)); path.line(to:P(mark.to))
-                pen.setStroke(); path.stroke()
-            case .mosaic:
-                let area=R(mark.box)
-                if let tile=mark.tile {
-                    NSGraphicsContext.current?.imageInterpolation = .none
-                    tile.draw(in:area,from:.zero,operation:.copy,fraction:1)
-                    NSGraphicsContext.current?.imageInterpolation = .high
-                } else {
-                    NSColor(calibratedWhite:0.5,alpha:0.55).setFill(); area.fill()
-                    pen.withAlphaComponent(0.9).setStroke()
-                    let edge=NSBezierPath(rect:area); edge.lineWidth=1; edge.stroke()
-                }
-            case .text:
-                guard !mark.text.isEmpty else { break }
-                // 고쳐 쓰는 중인 글상자는 진짜 글상자가 대신 보여 준다. 두 겹으로 보이면 안 된다.
-                if let busy=editing, busy==index { break }
-                PinWindow.attributed(mark,scale:sx).draw(at:P(mark.from))
+        let pen=mark.color
+        let thick=max(0.5,mark.width*sx)
+        switch mark.kind {
+        case .pen:
+            guard mark.points.count>1 else { break }
+            let path=NSBezierPath(); path.lineWidth=thick; path.lineCapStyle = .round; path.lineJoinStyle = .round
+            path.move(to:P(mark.points[0]))
+            for point in mark.points.dropFirst() { path.line(to:P(point)) }
+            pen.setStroke(); path.stroke()
+        case .ellipse:
+            let path=NSBezierPath(ovalIn:R(mark.box)); path.lineWidth=thick
+            pen.setStroke(); path.stroke()
+        case .rect:
+            let path=NSBezierPath(rect:R(mark.box)); path.lineWidth=thick; path.lineJoinStyle = .round
+            pen.setStroke(); path.stroke()
+        case .line:
+            let path=NSBezierPath(); path.lineWidth=thick; path.lineCapStyle = .round
+            path.move(to:P(mark.from)); path.line(to:P(mark.to))
+            pen.setStroke(); path.stroke()
+        case .arrow:
+            let shape=InkShape.arrow(from:mark.from,to:mark.to,width:mark.width)
+            guard shape.shaft>0 else { break }
+            pen.setStroke(); pen.setFill()
+            let shaft=NSBezierPath(); shaft.lineWidth=max(0.5,shape.shaft*sx); shaft.lineCapStyle = .round
+            shaft.move(to:P(mark.from)); shaft.line(to:P(shape.neck)); shaft.stroke()
+            let head=NSBezierPath(); head.move(to:P(mark.to)); head.line(to:P(shape.left)); head.line(to:P(shape.right)); head.close(); head.fill()
+        case .stamp:
+            InkShape.paintStamp(at:P(mark.from),k:InkShape.grain(mark.size)*sx,ink:pen)
+        case .mosaic:
+            let area=R(mark.box)
+            if let tile=mark.tile {
+                NSGraphicsContext.current?.imageInterpolation = .none
+                tile.draw(in:area,from:.zero,operation:.copy,fraction:1)
+                NSGraphicsContext.current?.imageInterpolation = .high
+            } else {
+                NSColor(calibratedWhite:0.5,alpha:0.55).setFill(); area.fill()
+                pen.withAlphaComponent(0.9).setStroke()
+                let edge=NSBezierPath(rect:area); edge.lineWidth=1; edge.stroke()
             }
+        case .text:
+            guard !mark.text.isEmpty else { break }
+            PinWindow.attributed(mark,scale:sx).draw(at:P(mark.from))
+        case .eraser: break
         }
     }
     // 모자이크는 그 자리 픽셀을 잘게 부숴 미리 만들어 둔다. 그리기는 그 다음부터 가볍다.
@@ -2120,45 +2507,62 @@ extension PinWindow {
         guard let made=small.makeImage() else { return nil }
         return NSImage(cgImage:made,size:area.size)
     }
-    // 그리기 도구 줄. 아래 두 줄에 붙인다.
+    // 그리기 도구 줄. 그림 아래에 붙은 띠(Ink.strip) 안에 두 줄로 놓는다.
     func inkHits() -> [(NSRect,Ink)] {
-        let box=inkBox
         var out:[(NSRect,Ink)]=[]
         let big: CGFloat=24, small: CGFloat=20, gap: CGFloat=3
         // 마침 단추는 글자를 넣어 넓게 둔다. 되돌리기 바로 옆이라 눈에 걸린다.
         let wide: CGFloat=52
-        var x=box.minX+4
-        let top=box.minY+4+small+gap
+        let low=Pin.edge+21, top=low+small+gap
+        var x=Pin.edge+4
         out.append((NSRect(x:x,y:top,width:big,height:big),.pick)); x+=big+gap
-        for (kind,_) in Ink.tools { out.append((NSRect(x:x,y:top,width:big,height:big),.tool(kind))); x+=big+gap }
+        for tool in Ink.tools { out.append((NSRect(x:x,y:top,width:big,height:big),.tool(tool.0))); x+=big+gap }
         x+=6
         out.append((NSRect(x:x,y:top,width:big,height:big),.undo)); x+=big+gap
         out.append((NSRect(x:x,y:top,width:wide,height:big),.done)); x+=wide+gap
         out.append((NSRect(x:x,y:top,width:big,height:big),.cancel))
-        x=box.minX+4
-        let low=box.minY+4
+        x=Pin.edge+4
         for index in Ink.inks.indices { out.append((NSRect(x:x,y:low,width:small,height:small),.color(index))); x+=small+gap }
         x+=6
         for index in Ink.hefts.indices { out.append((NSRect(x:x,y:low,width:small,height:small),.heft(index))); x+=small+gap }
         return out
     }
     func inkTap(_ hit: Ink) {
+        dropGrab()
         switch hit {
-        case .tool(let kind): tool=kind; picking=false; chosen=nil
-        case .pick: picking=true; chosen=nil; closeEditor(keep:true); canvas?.flash("그린 것을 눌러 고르고 · 끌어 옮기고 · 모퉁이로 크기 · Delete 로 지웁니다")
+        // 도구를 바꾸면 앞선 안내를 걷어 새 도구의 쓰는 법이 바로 보이게 한다.
+        case .tool(let kind): closeEditor(keep:true); tool=kind; picking=false; chosen=nil; canvas?.note=""
+        case .pick: closeEditor(keep:true); picking=true; chosen=nil; canvas?.note=""; canvas?.rubAt=nil
         case .color(let index):
             inkIndex=index
             // 마지막 칸은 색 고르개다. 이미 고른 상태에서 다시 누르면 고르개가 열린다.
             if index == Ink.customIndex { openPalette(); return }
-            paintSelection(Ink.inks[index])
-        case .heft(let index): heftIndex=index
-        case .undo: if !marks.isEmpty { marks.removeLast() }
+            recolour(Ink.inks[index])
+        case .heft(let index): heftIndex=index; reheft(Ink.hefts[index])
+        case .undo: undo()
         case .done: endDraw(keep:true); return
         case .cancel:                              // 모두 지우기. 그리기에서 나가지는 않는다.
-            marks=[]; live=nil; typing=nil
-            canvas?.flash("그린 것을 모두 지웠습니다")
+            closeEditor(keep:true)
+            canvas?.flash(marks.isEmpty ? "지울 표시가 없습니다" : "모두 지웠습니다 · ↶ 로 되돌릴 수 있습니다")
+            remember(); marks=[]; live=nil; chosen=nil; settle()
         }
         canvas?.needsDisplay=true
+    }
+    // 글을 쓰는 중이면 글자색을, ↖ 로 고른 표시가 있으면 그 표시의 색을 바꾼다.
+    // 색 고르개는 끄는 동안 쉬지 않고 부른다(steady). 그동안은 되돌리기 한 걸음으로 묶는다.
+    func recolour(_ colour: NSColor, steady: Bool = false) {
+        if editor != nil { paintSelection(colour); return }
+        guard picking, let index=chosen, index<marks.count, marks[index].kind != .mosaic else { return }
+        if !steady || toned != index { remember() }
+        toned = steady ? index : nil
+        marks[index].color=colour; marks[index].tints=[]
+        if !steady { settle() }
+        canvas?.needsDisplay=true
+    }
+    func reheft(_ heft: (CGFloat,CGFloat)) {
+        if let index=editing { setTextSize(index,to:heft.1); return }
+        guard picking, let index=chosen, index<marks.count else { return }
+        remember(); marks[index].width=heft.0; marks[index].size=heft.1; settle()
     }
     // ── 글상자 ────────────────────────────────────────────────────────────
     // 글 덩어리의 크기를 화면 좌표로 잰다. 그리는 것도 이 자리를 쓰므로 둘이 어긋나지 않는다.
@@ -2179,24 +2583,36 @@ extension PinWindow {
     func markBox(_ mark: Mark) -> NSRect {
         switch mark.kind {
         case .text: return textBox(mark)
+        case .stamp: return InkShape.stampBox(mark.from,size:mark.size)
         case .pen:
             guard let first=mark.points.first else { return .zero }
-            var box=NSRect(origin:first,size:.zero)
-            for point in mark.points.dropFirst() {
-                box=NSRect(x:min(box.minX,point.x),y:min(box.minY,point.y),
-                           width:max(box.maxX,point.x)-min(box.minX,point.x),
-                           height:max(box.maxY,point.y)-min(box.minY,point.y))
-            }
-            return box.insetBy(dx:-mark.width,dy:-mark.width)
-        default: return mark.box.insetBy(dx:-max(2,mark.width/2),dy:-max(2,mark.width/2))
+            var lx=first.x, rx=first.x, by=first.y, ty=first.y
+            for point in mark.points { lx=min(lx,point.x); rx=max(rx,point.x); by=min(by,point.y); ty=max(ty,point.y) }
+            let pad=InkShape.pad(mark)
+            return NSRect(x:lx-pad,y:by-pad,width:rx-lx+pad*2,height:ty-by+pad*2)
+        default: let pad=InkShape.pad(mark); return mark.box.insetBy(dx:-pad,dy:-pad)
         }
     }
+    // 화면의 1포인트가 그림에서 얼마인가
+    var grain: CGFloat { shown.size.width/max(1,inkBox.width) }
+    // 눈에 보이는 선에 닿은 것을 먼저 고른다. 없으면 네모가 가장 작은 것. 예전에는 네모만 봐서
+    // 큰 원이나 비스듬한 선이 그 안의 작은 표시를 가로막았다.
     func markHit(_ point: NSPoint) -> Int? {
-        let here=toImage(point)
+        let here=toImage(point), reach=6*grain
+        var best: Int?, least=CGFloat.greatestFiniteMagnitude
         for index in marks.indices.reversed() {
-            if markBox(marks[index]).insetBy(dx:-6,dy:-6).contains(here) { return index }
+            let box=markBox(marks[index])
+            if InkShape.touches(marks[index],box:box,from:here,to:here,reach:reach) { return index }
+            if box.insetBy(dx:-reach,dy:-reach).contains(here), box.width*box.height<least { best=index; least=box.width*box.height }
         }
-        return nil
+        return best
+    }
+    // 지우개. a 에서 b 로 문지른 길에 닿은 표시를 모두 지운다.
+    func rub(from a: NSPoint, to b: NSPoint) {
+        let reach=Ink.rub*grain
+        let left=marks.filter{ !InkShape.touches($0,box:markBox($0),from:a,to:b,reach:reach) }
+        if left.count<marks.count { marks=left }
+        canvas?.needsDisplay=true
     }
     // 고른 표시의 네 모퉁이 손잡이 (화면 좌표)
     func cornerGrips() -> [NSRect] {
@@ -2233,7 +2649,7 @@ extension PinWindow {
     }
     func dropChosen() {
         guard let index=chosen, index < marks.count else { return }
-        marks.remove(at:index); chosen=nil
+        dropGrab(); remember(); marks.remove(at:index); chosen=nil
         canvas?.flash("고른 것을 지웠습니다")
         canvas?.needsDisplay=true
     }
@@ -2246,18 +2662,27 @@ extension PinWindow {
             marks[index].points[i]=NSPoint(x:marks[index].points[i].x+delta.x,y:marks[index].points[i].y+delta.y)
         }
     }
-    // 네모를 새로 정해 그 안에 맞춰 늘린다. 모자이크는 자리를 옮겼으니 조각을 다시 만든다.
-    func stretchMark(_ index: Int, from old: NSRect, to fresh: NSRect) {
+    // 네모를 새로 정해 그 안에 맞춰 늘린다. 늘 처음 모습(origin)에서 셈한다. 예전에는 끄는 걸음마다 바뀐 것을 또 늘려서
+    // 가로로만 늘려도 선이 자꾸 굵어졌다. 이제 선 굵기는 그대로 두고 모양만 늘린다.
+    func stretchMark(_ index: Int, origin: Mark, from old: NSRect, to fresh: NSRect, anchor: NSPoint) {
         guard index < marks.count, old.width>1, old.height>1, fresh.width>2, fresh.height>2 else { return }
-        let fx=fresh.width/old.width, fy=fresh.height/old.height
-        func map(_ p: NSPoint) -> NSPoint {
-            NSPoint(x:fresh.minX+(p.x-old.minX)*fx,y:fresh.minY+(p.y-old.minY)*fy)
+        var mark=origin
+        if mark.kind == .text || mark.kind == .stamp {
+            // 비율이 정해진 것은 높이에 맞춰 통째로 키우고, 잡지 않은 모퉁이를 붙들어 둔다.
+            let wanted=max(8,min(200,mark.size*fresh.height/old.height)), f=wanted/max(1,mark.size)
+            mark.size=wanted
+            mark.from=NSPoint(x:anchor.x+(mark.from.x-anchor.x)*f,y:anchor.y+(mark.from.y-anchor.y)*f); mark.to=mark.from
+        } else {
+            let pad=InkShape.pad(mark)
+            func core(_ r: NSRect) -> NSRect { NSRect(x:r.minX+pad,y:r.minY+pad,width:max(0,r.width-pad*2),height:max(0,r.height-pad*2)) }
+            let a=core(old), b=core(fresh)
+            // 반듯한 가로줄 · 세로줄은 두께가 없는 쪽으로는 늘릴 것이 없다.
+            let fx=a.width>1 ? b.width/a.width : 1, fy=a.height>1 ? b.height/a.height : 1
+            func map(_ p: NSPoint) -> NSPoint { NSPoint(x:b.minX+(p.x-a.minX)*fx,y:b.minY+(p.y-a.minY)*fy) }
+            mark.from=map(mark.from); mark.to=map(mark.to)
+            for i in mark.points.indices { mark.points[i]=map(mark.points[i]) }
         }
-        marks[index].from=map(marks[index].from)
-        marks[index].to=map(marks[index].to)
-        for i in marks[index].points.indices { marks[index].points[i]=map(marks[index].points[i]) }
-        if marks[index].kind == .text { marks[index].size=max(8,min(200,marks[index].size*fy)) }
-        else { marks[index].width=max(1,min(60,marks[index].width*max(fx,fy))) }
+        marks[index]=mark
     }
     func textHit(_ point: NSPoint) -> Int? {
         let here=toImage(point)
@@ -2283,13 +2708,16 @@ extension PinWindow {
         editor=nil; editing=nil
         view.removeFromSuperview()
         if index < marks.count { marks.remove(at:index) }
+        settle()
         makeFirstResponder(canvas)
         canvas?.flash("글상자를 지웠습니다")
         canvas?.needsDisplay=true
     }
-    func openEditor(_ index: Int) {
+    // fresh 는 방금 만든 글상자. 만들기 전 모습은 이미 담아 두었다.
+    func openEditor(_ index: Int, fresh: Bool = false) {
         guard index < marks.count, marks[index].kind == .text, let canvas=canvas else { return }
         closeEditor(keep:true)
+        if !fresh { remember() }
         editing=index
         let box=inkBox
         let sx=box.width/max(shown.size.width,1)
@@ -2319,7 +2747,7 @@ extension PinWindow {
         editor=view
         makeKeyAndOrderFront(nil)
         makeFirstResponder(view)
-        view.setSelectedRange(NSRange(location:mark.text.count,length:0))
+        view.setSelectedRange(NSRange(location:(mark.text as NSString).length,length:0))
         editorGrew()
         canvas.needsDisplay=true
     }
@@ -2333,7 +2761,9 @@ extension PinWindow {
             let colour=store.attribute(.foregroundColor,at:i,effectiveRange:nil) as? NSColor
             picked.append(colour ?? marks[index].color)
         }
-        marks[index].tints=picked
+        // 모두 글 색 그대로면 비워 둔다. 열어 보기만 한 글상자가 ‘바뀐 것’ 으로 잡히지 않는다.
+        let plain=marks[index].color
+        marks[index].tints=picked.allSatisfy{ $0==plain } ? [] : picked
     }
     // 줄이 늘면 아래로 자란다. 왼쪽 위 자리는 그대로 둔다.
     func editorGrew() {
@@ -2365,10 +2795,18 @@ extension PinWindow {
     @objc func paletteChanged(_ sender: NSColorPanel) {
         Ink.custom=sender.color
         inkIndex=Ink.customIndex
-        paintSelection(sender.color)
+        recolour(sender.color,steady:true)
         canvas?.needsDisplay=true
     }
+    // 그리기를 마치거나 핀을 닫으면 색 고르개도 거둔다. 남겨 두면 사라진 핀에 색을 보내려 한다.
+    func dropPalette() {
+        guard palette else { return }
+        palette=false
+        let panel=NSColorPanel.shared
+        panel.setTarget(nil); panel.setAction(nil); panel.orderOut(nil)
+    }
     func openPalette() {
+        palette=true
         let panel=NSColorPanel.shared
         panel.setTarget(self)
         panel.setAction(#selector(paletteChanged(_:)))
@@ -2412,6 +2850,7 @@ extension PinWindow {
             if keep && !body.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { marks[index].text=body }
             else { marks.remove(at:index) }
         }
+        settle()
         makeFirstResponder(canvas)
         canvas?.needsDisplay=true
         return true
@@ -2419,13 +2858,18 @@ extension PinWindow {
     func inkBegin(at point: NSPoint) {
         let here=toImage(point)
         let (thick,size)=Ink.hefts[min(heftIndex,Ink.hefts.count-1)]
+        if tool == .eraser {
+            if marks.isEmpty { canvas?.flash("지울 표시가 없습니다") }
+            remember(); rubbing=here; rub(from:here,to:here); return
+        }
         var mark=Mark(kind:tool,color:Ink.inks[min(inkIndex,Ink.inks.count-1)],width:thick,size:size)
         mark.from=here; mark.to=here
         if tool == .pen { mark.points=[here] }
         if tool == .text {
             mark.text=""
+            remember()
             marks.append(mark)
-            openEditor(marks.count-1)
+            openEditor(marks.count-1,fresh:true)
             canvas?.flash("Return 줄바꿈 · Esc 마침 · 글을 끌면 옮기고 모서리를 끌면 크기")
             return
         }
@@ -2433,18 +2877,32 @@ extension PinWindow {
         canvas?.needsDisplay=true
     }
     func inkMove(to point: NSPoint) {
-        guard var mark=live else { return }
         let here=toImage(point)
-        if mark.kind == .pen { mark.points.append(here) } else { mark.to=here }
+        if let last=rubbing { rubbing=here; rub(from:last,to:here); return }
+        guard var mark=live else { return }
+        switch mark.kind {
+        case .pen:
+            // 제자리에서 떨리는 점은 담지 않는다. 자국은 같고 점이 줄어 가볍다.
+            if let last=mark.points.last, hypot(here.x-last.x,here.y-last.y)<grain { return }
+            mark.points.append(here)
+        case .stamp: mark.from=here; mark.to=here
+        default: mark.to=here
+        }
         live=mark
         canvas?.needsDisplay=true
     }
     func inkFinish() {
+        if rubbing != nil { rubbing=nil; settle(); return }
         guard var mark=live else { return }
         live=nil
         if mark.kind == .mosaic { mark.tile=mosaicTile(mark.box) }
-        let enough = mark.kind == .pen ? mark.points.count>1 : (mark.box.width>3 || mark.box.height>3)
-        if enough { marks.append(mark) }
+        let enough: Bool
+        switch mark.kind {
+        case .pen: enough=mark.points.count>1
+        case .stamp: enough=true
+        default: enough=mark.box.width>3 || mark.box.height>3
+        }
+        if enough { remember(); marks.append(mark) }
         canvas?.needsDisplay=true
     }
 }
@@ -2487,7 +2945,15 @@ final class SnipView: NSView {
             .foregroundColor:NSColor.white,.backgroundColor:NSColor.black.withAlphaComponent(0.78)])
     }
     override func mouseDown(with event: NSEvent) { origin=convert(event.locationInWindow,from:nil); current=origin; needsDisplay=true }
-    override func mouseDragged(with event: NSEvent) { current=convert(event.locationInWindow,from:nil); needsDisplay=true }
+    override func mouseDragged(with event: NSEvent) {
+        // 바뀐 둘레만 다시 그린다. 화면만 한 그림을 움직일 때마다 통째로 그리면 큰 모니터에서 굼뜨다.
+        let old=zone; current=convert(event.locationInWindow,from:nil); setNeedsDisplay(old.union(zone))
+    }
+    // 고른 네모와 그 크기 글씨가 차지하는 자리
+    var zone: NSRect {
+        let box=selection
+        return NSRect(x:box.minX-4,y:box.minY-28,width:max(box.width,150)+8,height:box.height+60)
+    }
     override func mouseUp(with event: NSEvent) {
         let box=selection
         if box.width>=6 && box.height>=6 { done?(box) } else { cancelled?() }
