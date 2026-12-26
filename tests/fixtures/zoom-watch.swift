@@ -24,14 +24,16 @@ let face=Pattern(frame:NSRect(origin:.zero,size:size)); panel.contentView=face; 
 signal(SIGUSR1,SIG_IGN); let flipper=DispatchSource.makeSignalSource(signal:SIGUSR1,queue:.main)
 flipper.setEventHandler { face.flat=true; face.needsDisplay=true; DispatchQueue.main.asyncAfter(deadline:.now()+0.04) { face.flat=false; face.needsDisplay=true } }; flipper.resume()
 final class Eye: NSObject, SCStreamOutput {
-    var rows:[String]=[], saved=0
+    var rows:[String]=[], saved=0, plain:[[(Int,Int)]]=[]      // plain: 확대하기 전 네 변의 색
     func stream(_ s: SCStream,didOutputSampleBuffer b: CMSampleBuffer,of t: SCStreamOutputType) {
         guard t == .screen, let buf=b.imageBuffer else { return }
         CVPixelBufferLockBaseAddress(buf,.readOnly); defer { CVPixelBufferUnlockBaseAddress(buf,.readOnly) }
         let w=CVPixelBufferGetWidth(buf),h=CVPixelBufferGetHeight(buf),row=CVPixelBufferGetBytesPerRow(buf),d=CVPixelBufferGetBaseAddress(buf)!.assumingMemoryBound(to:UInt8.self)
         func px(_ x: Int,_ y: Int)->(Int,Int,Int) { let p=y*row+x*4; return (Int(d[p+2]),Int(d[p+1]),Int(d[p])) }
         // 가장자리에서 안으로 걸어 들어가며 색이 튀는 곳을 찾는다. 확대한 그림이 덮지 못한 띠는 그 끝에서 색이 튄다. 무늬는 어디서나 B 가 110 쯤이므로, 다른 것(필기 · 안내 글 · 다른 프로그램의 알림 창과 그 그림자)을 만난 줄은 버린다.
-        func strip(_ at: (Int)->(Int,Int),_ room: Int)->Int {
+        // 덮이지 않은 띠에는 확대하기 전의 무늬가 그대로 보인다. 끝의 색이 그것과 다르면 띠가 아니다(쓰는 사람이 띄워 둔 다있쌤 막대의 그림자가 확대되어 비친 것, 2026-12-26).
+        func strip(_ at: (Int)->(Int,Int),_ room: Int,_ bare:(Int,Int)?)->Int {
+            if let bare { let q=at(0), c=px(q.0,q.1); if abs(c.2-110)<=14, max(abs(c.0-bare.0),abs(c.1-bare.1))>12 { return 0 } }
             var line:[(Int,Int)]=[]; line.reserveCapacity(room/2)
             for i in stride(from:0,to:room,by:2) { let q=at(i), c=px(q.0,q.1); if abs(c.2-110)>14 { return -1 }; line.append((c.0,c.1)) }
             for i in 1..<(line.count-3) {
@@ -43,17 +45,19 @@ final class Eye: NSObject, SCStreamOutput {
         }
         // 띠는 변 전체에 걸친다. 다른 것에 가리지 않은 줄이 (하나만 빼고) 모두 튀어야 센다 — 다른 프로그램의 풍선 도움말이나 알림 창에 속지 않는다.
         var sides:[[Int]]=[[],[],[],[]]
-        for f in [0.2,0.4,0.6,0.8] { let y=Int(Double(h)*f), x=Int(Double(w)*f)
-            sides[0].append(strip({ ($0,y) },w/2-20)); sides[1].append(strip({ (w-1-$0,y) },w/2-20)); sides[2].append(strip({ (x,h-1-$0) },h/2-20)); sides[3].append(strip({ (x,$0) },h/2-20)) }
+        let ways=[0.2,0.4,0.6,0.8].map{ f->[(Int)->(Int,Int)] in let y=Int(Double(h)*f), x=Int(Double(w)*f); return [{ ($0,y) },{ (w-1-$0,y) },{ (x,h-1-$0) },{ (x,$0) }] }
+        if plain.isEmpty { plain=ways.map{ $0.map{ let q=$0(0), c=px(q.0,q.1); return (c.0,c.1) } } }
+        for (way,bare) in zip(ways,plain) { for i in 0..<4 { sides[i].append(strip(way[i],(i<2 ? w : h)/2-20,bare[i])) } }
         let wide=sides.map{ side->Int in let clear=side.filter{ $0>=0 }.sorted(); return clear.count<2 ? 0 : clear[clear.count>2 ? 1 : 0] }
         // 표(파랑)와 필기(빨강)의 한가운데, 그리고 어둡지 않은 넓이(집중 모드의 원)
-        var blue=(0.0,0.0,0.0), red=(0.0,0.0,0.0), light=0, edge=false, other=false
+        var blue=(0.0,0.0,0.0), red=(0.0,0.0,0.0), light=0, edge=false, other=false, box=(w,h,0,0)
         for y in stride(from:0,to:h,by:2) { for x in stride(from:0,to:w,by:2) { let c=px(x,y)
             if y<30 && x>w-60 { continue }      // macOS 의 화면 기록 표시점
             let kind = c.2>200 && c.0<90 && c.1<90 ? 1 : c.0>200 && c.1<90 && c.2<80 ? 2 : 0
-            if kind==1 { blue.0+=Double(x);blue.1+=Double(y);blue.2+=1 } else if kind==2 { red.0+=Double(x);red.1+=Double(y);red.2+=1 } else if c.2>92 { light+=4 }
+            if kind==1 { blue.0+=Double(x);blue.1+=Double(y);blue.2+=1;box=(min(box.0,x),min(box.1,y),max(box.2,x),max(box.3,y)) } else if kind==2 { red.0+=Double(x);red.1+=Double(y);red.2+=1 } else if c.2>92 { light+=4 }
             if kind>0, x<4 || y<4 || x>w-5 || y>h-5 { if kind==1 { edge=true } else { other=true } } } }
-        // 화면 끝에 걸려 잘린 것은 한가운데를 믿을 수 없다
+        // 화면 끝에 걸려 잘린 것은 한가운데를 믿을 수 없다. 다른 프로그램의 창(다있쌤 막대 등)에 가려 네모가 아니게 된 것도 그렇다
+        if blue.2>0, abs((box.2-box.0)-(box.3-box.1))>4 || blue.2*4<0.85*Double((box.2-box.0+2)*(box.3-box.1+2)) { edge=true }
         func middle(_ m:(Double,Double,Double),_ cut: Bool)->String { m.2<20 || cut ? "-1,-1" : "\(m.0/m.2),\(Double(h-1)-m.1/m.2)" }
         var r=0,g=0,n=0; for i in 0..<40 { let c=px(w/2+60+i*8,h/2-60-i*4); if abs(c.2-110)<=45 { r+=c.0;g+=c.1;n+=1 } }
         rows.append("\(CMTimeGetSeconds(b.presentationTimeStamp)),\(wide.map(String.init).joined(separator:",")),\(n>0 ? Double(r)/Double(n) : -1),\(n>0 ? Double(g)/Double(n) : -1),\(middle(blue,edge)),\(middle(red,other)),\(light),\(px(w*9/10,h/3).0),\(px(w*9/10,h/3).1)")
