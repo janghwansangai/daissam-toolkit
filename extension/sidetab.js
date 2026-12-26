@@ -9,7 +9,7 @@
   try{globalThis.__daisSideTab?.dispose();}catch{}
   for(const stale of document.querySelectorAll('[data-dais-sidetab]'))stale.remove();   // 업데이트 전 판이 남긴 것
   const H=84,EDGE=8;
-  let host=null,box=null,tab=null,list=null,tip=null,lockBtn=null,topNow=0,leaveTimer=0,tipTimer=0,view={on:false,show:false,spot:.5},drag=null,dragged=false,asked=0,disposed=false,later=[];
+  let host=null,box=null,tab=null,list=null,tip=null,lockBtn=null,awayBtn=null,topNow=0,leaveTimer=0,tipTimer=0,view={on:false,show:false,spot:.5,keys:{}},drag=null,dragged=false,asked=0,disposed=false,later=[];
   const cleanups=[];
   const listen=(target,type,fn,options)=>{target.addEventListener(type,fn,options);cleanups.push(()=>target.removeEventListener(type,fn,options));};
   const alive=()=>{try{return !disposed&&!!chrome.runtime?.id;}catch{return false;}};
@@ -17,8 +17,8 @@
   const instance={dispose(){disposed=true;later.forEach(clearTimeout);clearTimeout(leaveTimer);clearTimeout(tipTimer);host?.remove();host=null;for(const clean of cleanups){try{clean();}catch{}}}};
   globalThis.__daisSideTab=instance;
   // 세로 도크: 사이드바 도크와 같은 단추, 같은 차례. null 은 묶음 사이 구분선.
-  const SVG={area:[['path','M4.5 1.8v9.7h9.7'],['path','M1.8 4.5h9.7v9.7']],full:[['rect',3.2,1.8,7.6,12.4,1.4],['path','M13.6 5.5v6m-1.5-1.5 1.5 1.5 1.5-1.5']],pop:[['rect',1.8,3.4,8.4,7.2,1.3],['path','M8.6 5.4h5.6v7.2H6.2']],lock:[['rect',3.2,7,9.6,6.6,1.6],['path','M5.4 7V4.9a2.6 2.6 0 0 1 5.2 0V7']]};
-  const ITEMS=[['start','▶','발표 시작'],['stop','■','발표 종료'],['focus','◉','집중 모드 켜기 · 끄기'],['board','✎','화면에 판서하기 켜기 · 끄기'],['snip','⛶','화면 조각 잘라 붙이기'],['through','◌','핀 클릭 통과 켜기 · 끄기'],['pins','⨯','핀 모두 닫기'],null,['area',null,'선택 영역 캡처 · 캡처 탭 설정대로'],['full',null,'스크롤 캡처 · 캡처 탭 설정대로'],null,['pop',null,'도크만 따로 띄우기'],['settings','⚙','프로필 설정'],['lock',null,'프로필 잠그기']];
+  const SVG={area:[['path','M4.5 1.8v9.7h9.7'],['path','M1.8 4.5h9.7v9.7']],full:[['rect',3.2,1.8,7.6,12.4,1.4],['path','M13.6 5.5v6m-1.5-1.5 1.5 1.5 1.5-1.5']],pop:[['rect',1.8,3.4,8.4,7.2,1.3],['path','M8.6 5.4h5.6v7.2H6.2']],away:[['rect',1.4,2.6,6.4,5.2,1],['rect',8.6,7,6,5,1],['path','M4.6 10.2v2.4h2.6m-1.3-1.3 1.3 1.3-1.3 1.3']],lock:[['rect',3.2,7,9.6,6.6,1.6],['path','M5.4 7V4.9a2.6 2.6 0 0 1 5.2 0V7']]};
+  const ITEMS=[['start','▶','발표 시작'],['stop','■','발표 종료'],['focus','◉','집중 모드 켜기 · 끄기'],['board','✎','화면에 판서하기 켜기 · 끄기'],['snip','⛶','화면 조각 잘라 붙이기'],['through','◌','핀 클릭 통과 켜기 · 끄기'],['pins','⨯','핀 모두 닫기'],null,['area',null,'선택 영역 캡처 · 캡처 탭 설정대로'],['full',null,'스크롤 캡처 · 캡처 탭 설정대로'],null,['pop',null,'도크만 따로 띄우기'],['away','','사이드바를 다른 모니터에 띄우기'],['settings','⚙','프로필 설정'],['lock',null,'프로필 잠그기']];
   const WIDE=44,SEP=9;
   const STYLE=`:host{all:initial}
 .box{position:relative;font:700 11px/1 -apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Malgun Gothic','Segoe UI',sans-serif;color:#eaf7e2}
@@ -42,6 +42,7 @@
 .list svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;display:block}
 .sep{flex:none;width:24px;height:1px;margin:4px 0;background:rgba(255,255,255,.25)}
 .tip{display:none;position:absolute;right:calc(100% + 8px);width:max-content;max-width:300px;padding:7px 11px;border-radius:9px;background:#173b36;color:#fff;font:600 13px/1.4 -apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Malgun Gothic','Segoe UI',sans-serif;box-shadow:0 5px 14px rgba(0,0,0,.3);pointer-events:none}
+.tip b{color:#dff39c;font-weight:800;white-space:nowrap;margin-left:4px}
 @media (prefers-reduced-motion:reduce){.head,.line,.mark,.name{transition:none}}
 @media print{.box{display:none}}`;
   function icon(name){
@@ -70,9 +71,10 @@
       b.type='button';b.tabIndex=-1;b.setAttribute('aria-label',label);b.setAttribute('data-action',action);
       if(glyph)b.textContent=glyph;else b.append(icon(action));
       b.addEventListener('click',e=>act(e,action));
-      b.addEventListener('pointerenter',()=>say(label,b));
+      b.addEventListener('pointerenter',()=>say(label,b,0,view.keys[action]));
       b.addEventListener('pointerleave',()=>say(''));
       if(action==='lock')lockBtn=b;
+      if(action==='away')awayBtn=b;
       list.append(b);
     }
     tip=document.createElement('div');tip.className='tip';
@@ -82,22 +84,27 @@
     tab.addEventListener('pointerdown',down);tab.addEventListener('pointermove',move);
     tab.addEventListener('pointerup',up);tab.addEventListener('pointercancel',up);tab.addEventListener('click',open);
   }
+  // 모니터가 두 대 이상인지. http 페이지에서는 screen.isExtended 가 없어 확장 화면이 마지막으로 본 것을 쓴다.
+  const many=()=>screen.isExtended??view.many;
   // 마우스가 올라갔던 그 자리에는 책갈피 머리가 그대로 있고 단추는 위나 아래로 펼친다 — 누르면 지금처럼 사이드바가 열린다.
   function layout(){
     if(!list)return;
-    const shown=ITEMS.filter(x=>x&&(x[0]!=='lock'||!view.guest)).length,lines=ITEMS.filter(x=>!x).length*SEP+10;
+    const shown=ITEMS.filter(x=>x&&(x[0]!=='lock'||!view.guest)&&(x[0]!=='away'||many())).length,lines=ITEMS.filter(x=>!x).length*SEP+10;
     const below=innerHeight-topNow-H-EDGE,above=topNow-EDGE,need=shown*38+lines;
     const side=below>=need||below>=above?'below':'above',room=Math.max(0,side==='below'?below:above);
     const size=Math.max(24,Math.min(38,Math.floor((room-lines)/shown)));
     list.style.setProperty('--b',size+'px');list.style.maxHeight=room+'px';
     if(lockBtn)lockBtn.style.display=view.guest?'none':'';
+    if(awayBtn)awayBtn.style.display=many()?'':'none';
     box.classList.toggle('below',side==='below');box.classList.toggle('above',side==='above');
     host.setAttribute('data-side',side);host.setAttribute('data-btn',String(size));
   }
   function setOpen(on){if(!box)return;if(on)layout();box.classList.toggle('open',on);if(!on)say('');}
-  function say(text,near,ms=0){
+  // key: 그 단추의 단축키(사용자가 바꾼 것까지 서비스 워커가 알려 준다). 없으면 설명만 보인다.
+  function say(text,near,ms=0,key=''){
     if(!tip)return;
     clearTimeout(tipTimer);tip.textContent=text;tip.style.display=text?'block':'none';
+    if(text&&key){const mark=document.createElement('b');mark.textContent=key;tip.append(' ',mark);}
     if(text){const top=near?near.offsetTop+(list.getBoundingClientRect().top-box.getBoundingClientRect().top)+4:8;tip.style.top=top+'px';}
     if(ms)tipTimer=setTimeout(()=>say(''),ms);
   }
@@ -106,7 +113,8 @@
     if(!alive()){instance.dispose();return;}
     say('');
     if(action==='settings'){chrome.runtime.sendMessage({type:'side-open',page:'settings'}).then(reply=>{if(reply?.ok){view.show=false;draw();}}).catch(()=>{});return;}
-    chrome.runtime.sendMessage({type:'side-dock',action}).then(reply=>{if(reply&&!reply.ok)say(reply.error||'하지 못했습니다.',null,6000);}).catch(()=>{});
+    const room=action==='away'?{room:{left:screen.availLeft,top:screen.availTop,width:screen.availWidth,height:screen.availHeight,edge:Math.max(0,screen.width-screen.availWidth,screen.height-screen.availHeight)}}:{};
+    chrome.runtime.sendMessage({type:'side-dock',action,...room}).then(reply=>{if(reply&&!reply.ok)say(reply.error||'하지 못했습니다.',null,6000);}).catch(()=>{});
   }
   function place(){
     if(!host)return;
@@ -122,7 +130,7 @@
     if(!host.isConnected)document.documentElement.append(host);
   }
   function take(data){
-    view={on:data?.on===true,show:data?.show===true,guest:data?.guest===true,spot:drag?view.spot:clampSpot(data?.spot)};
+    view={on:data?.on===true,show:data?.show===true,guest:data?.guest===true,many:data?.many===true,keys:data?.keys||{},spot:drag?view.spot:clampSpot(data?.spot)};
     draw();
   }
   // 끌기: 5px 넘게 움직이면 옮기기, 그보다 적으면 누르기(열기)로 본다.

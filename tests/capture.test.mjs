@@ -108,6 +108,19 @@ test('앱이 그리는 창은 화면 녹화에 담기고, 표시기만 빠진다
   assert.match(swift, /excludingApplications:own,exceptingWindows:\[\]/);
   assert.match(swift, /let mine=content\.windows\.filter\{\$0\.owningApplication\?\.processID==ProcessInfo\.processInfo\.processIdentifier\}/);
   assert.match(swift, /own\.isEmpty \? SCContentFilter\(display:display,excludingWindows:mine\)/);
+  // 방금 띄운 창은 목록에 늦게 오른다. 우리 앱이 없는 목록으로 시작하면 자기를 다시 찍으므로, 오를 때까지 묻고 없으면 시작하지 않는다.
+  assert.match(swift, /for _ in 0\.\.<20 where !content\.applications\.contains\(where:\{\$0\.processID==ProcessInfo\.processInfo\.processIdentifier\}\)/);
+  assert.match(swift, /guard !own\.isEmpty \|\| !mine\.isEmpty else \{throw/);
+});
+// 확대한 채 마우스를 옮기면 가장자리가 깜박였다(사용자 보고, 2026-12-25). 보이는 만큼만 잘라 둔 조각을 옮겨 그려서, 새 조각이 오기 전 움직인 쪽이 비었다.
+// 화면에 나온 프레임을 세는 시험은 tests/e2e/zoom-follow.e2e.mjs (맥 · 화면 기록 권한).
+test('맥 확대는 화면 전체 그림을 들고 보이는 자리만 바꾼다 — 잘라 둔 조각을 옮겨 그리지 않는다', () => {
+  const swift = readFileSync('presenter/macos/Presenter.swift', 'utf8'), view = swift.slice(swift.indexOf('final class LiveView: NSView'), swift.indexOf('final class HudView: NSView'));
+  const lay = swift.slice(swift.indexOf('extension CALayer {'), swift.indexOf('final class HudView: NSView'));
+  assert.match(lay, /contentsRect=/); assert.match(view, /glass\.lay\(bounds,crop,of:bounds\.size\)/);
+  assert.doesNotMatch(view, /override func draw|pieceRect/);
+  const frame = swift.slice(swift.indexOf('func stream(_ stream:SCStream,didOutputSampleBuffer', swift.indexOf('func clearZooms(')), swift.indexOf('func soften('));
+  assert.match(frame, /view\.show\(sampleBuffer\)/); assert.doesNotMatch(frame, /cropped|createCGImage/);
 });
 
 // 윈도우: 화면 녹화에서 빼는 것은 표시기와 확대 렌즈뿐이다(렌즈를 빼지 않으면 그 모니터 녹화가 검게 나온다). 카메라 창은 담겨야 한다.
@@ -133,11 +146,14 @@ test('윈도우에서 녹화 제외는 표시기와 렌즈에만 걸린다', () 
 // 창은 화면에서 확실히 내려가야 한다(orderOut 만으로 남는 경우가 있었다).
 test('창을 내릴 때는 close 까지 부른다', () => {
   const swift = readFileSync('presenter/macos/Presenter.swift', 'utf8');
-  assert.match(swift, /extension NSWindow \{[\s\S]{0,240}func vanish\(\)[\s\S]{0,160}close\(\)/);
+  const body = swift.slice(swift.indexOf('func vanish()'), swift.indexOf('}\n}', swift.indexOf('func vanish()')));
+  assert.match(swift, /extension NSWindow \{\s*func vanish\(\)/);
+  // 사라지는 효과가 도는 동안 닫으면 창이 화면에 남는다(2026-12-25 실측 12/12). 끄고 → 내리고 → 닫는다.
+  assert.match(body, /animationBehavior = \.none\s*\n\s*orderOut\(nil\)[\s\S]*\n\s*close\(\)/);
   for (const site of [/blink=nil; vanish\(\)/, /preview=nil\r?\n\s*vanish\(\)/, /window\?\.vanish\(\);window=nil/, /notice\?\.vanish\(\); notice=nil/, /snip\?\.vanish\(\); snip=nil/])
     assert.match(swift, site, String(site));
   // 모니터가 빠지면 표시기·카메라 창을 남은 화면으로 데려온다.
-  assert.match(swift, /func displayChanged\(\)\{[\s\S]{0,600}place\(on:screenInUse\(\)\)/);
+  assert.match(swift, /func displayChanged\(\)\{[\s\S]{0,800}place\(on:screenInUse\(\)\)/);
 });
 
 // '화면 전체' 를 담을 때 그 모니터를 가리지 못하면 카메라 창을 띄우지 않는다(확장이 영상
@@ -209,6 +225,27 @@ test('도크 창에서 불러도 찍을 탭을 찾는다', () => {
   assert.match(core, /chrome\.tabs\.query\(\{active: true, windowType: 'normal'\}\)/);
   assert.match(core, /lastNormalWindow/);
   assert.match(readFileSync('extension/background.js', 'utf8'), /chrome\.windows\.onFocusChanged\.addListener/);
+});
+
+// 앱처럼 연 창 · 사이트의 작은 창이 앞인데 뒤의 보통 창을 찍었다(2026-12-25 실측). 보고 있는 창을 찍고, 도크가 앞이면 직전에 보던 창을 찍는다.
+test('찍을 탭은 지금 보고 있는 창에서 고른다', async () => {
+  const {targetTab} = await import('../extension/capture-core.js');
+  const tabs = [{id: 1, windowId: 10, type: 'normal', url: 'https://a.test/'}, {id: 2, windowId: 11, type: 'normal', url: 'https://b.test/'}, {id: 3, windowId: 20, type: 'app', url: 'http://127.0.0.1:8765/'},
+    {id: 4, windowId: 30, type: 'popup', url: 'https://login.test/'}, {id: 5, windowId: 40, type: 'popup', url: 'chrome-extension://x/dock.html'}, {id: 6, windowId: 50, type: 'popup'}];
+  let front = 10, seen = {}, list = tabs; const before = globalThis.chrome;
+  globalThis.chrome = {runtime: {getURL: p => 'chrome-extension://x/' + p}, storage: {session: {get: async () => seen}},
+    tabs: {query: async q => list.filter(t => (!q.windowType || t.type === q.windowType) && (!q.lastFocusedWindow || t.windowId === front))}};
+  const pick = async (window, memory = {}) => { front = window; seen = memory; return (await targetTab()).id; };
+  try {
+    assert.equal(await pick(10), 1); assert.equal(await pick(20), 3, '앱 창'); assert.equal(await pick(30), 4, '사이트의 작은 창');
+    assert.equal(await pick(40, {lastWebWindow: 20, lastNormalWindow: 10}), 3, '도크가 앞이면 직전에 보던 앱 창');
+    assert.equal(await pick(40, {lastWebWindow: 10, lastNormalWindow: 10}), 1, '직전에 보통 창을 보았으면 그 창');
+    assert.equal(await pick(40, {lastWebWindow: 99, lastNormalWindow: 10}), 1, '그 창이 닫혔으면 마지막 보통 창');
+    assert.equal(await pick(50, {lastWebWindow: 11, lastNormalWindow: 11}), 2, '주소를 알 수 없는 작은 창(다른 확장 · 빈 창)은 고르지 않는다');
+    assert.equal(await pick(40), 2, '기억이 없으면 마지막 보통 창');
+    front = 20; await assert.rejects(targetTab({strict: true}), /브라우저 창을 찾지 못했습니다/, '녹화의 ‘이 탭’ 은 그대로 엄격하다');
+    list = tabs.slice(2); assert.equal(await pick(40), 4, '보통 창이 하나도 없으면 웹페이지가 있는 다른 창'); list = [tabs[4]]; front = 40; await assert.rejects(targetTab(), /캡처할 탭을 찾지 못했습니다/);
+  } finally { globalThis.chrome = before; }
 });
 
 // 도크의 ☰ 는 사이드바를 다시 여는 단추다. 팝업이라 '마지막 초점 창' 이 도크 자신이어서
@@ -445,7 +482,8 @@ test('따로 띄운 도크는 단추 줄 하나이고 처음에는 위쪽 가운
   const dock = readFileSync('extension/dock.js', 'utf8');
   const html = readFileSync('extension/dock.html', 'utf8');
   assert.doesNotMatch(html, /class="where"/, '자리 고르는 줄은 없앴다');
-  assert.equal((html.match(/class="btn"/g) || []).length, 12);
+  assert.equal((html.match(/class="btn"/g) || []).length, 13);
+  assert.match(html, /id="d-away"[^>]* hidden>/, '모니터가 한 대면 ‘다른 모니터로’ 가 없다');
   // 창 안쪽을 재서 바깥 크기를 맞춘다(제목 표시줄 두께가 Chrome 마다 달라 단추 줄이 잘렸다).
   assert.match(dock, /const INSIDE = \{width: 437, height: 40\}/);
   assert.match(dock, /async function fit\(\)/);

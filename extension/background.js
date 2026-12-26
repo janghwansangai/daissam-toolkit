@@ -4,6 +4,8 @@ import {cleanBackup,mergedNotes,planNotes,planMarks,mergeImages,collectBackup,pl
 import {backupName,sortBackups,pruneList,fingerprint,worthKeeping,deviceTag,READ_CHUNK,CHANGE_GAP_MINUTES} from './lib/autobackup.js';
 import {captureAndDeliver,captureOptions,targetTab,pickTabArea,TAB_BLOCKED} from './capture-core.js';
 import {deliver} from './lib/shots.js';
+import {cleanRoom,middle,nextMonitor} from './lib/monitors.js';
+import {shownKeys} from './lib/keys.js';
 const RULE=701;
 const HOST='app.browsersheriff.presenter';
 // 개발자 모드로 올린 판의 확장 ID. 스토어 판과 함께 깔려 있으면 잠금 화면이 둘 겹칠 수 있어 잠금 화면에 어느 판인지 적는다.
@@ -625,6 +627,7 @@ chrome.storage.onChanged.addListener((changes,area)=>{
   const keys=Object.keys(changes);
   const watched=area==='sync'?keys.some(k=>k.startsWith('note_')||k.startsWith('marks_')):area==='local'&&keys.some(k=>k==='pendingNotes'||k==='draftNotes'||k==='noteImages');
   if(watched)changeBackupSoon().catch(()=>{});
+  if(area==='sync'&&changes.hotkeys)sideTabTell().catch(()=>{});   // 책갈피 설명의 단축키도 새것으로
 });
 chrome.alarms.onAlarm.addListener(a=>{
   if(a.name==='auto-backup-change')autoBackup('change').catch(()=>{});
@@ -724,7 +727,8 @@ async function captureDone(away,text,title,tabId){
   const opened=away?await away.back(sideAutoHide!==true):false;
   if(text)await chrome.storage.local.set({lastCapture:{text,at:Date.now()}}).catch(()=>{});
   // 알림은 **찍은 그 탭** 위에 띄운다. 사이드바를 닫은 탭과 다를 수 있다.
-  if(away&&!opened)await toast(tabId||away.tab?.id,sideAutoHide===true?text:text+' · 사이드바는 확장 아이콘을 눌러 다시 엽니다.').catch(()=>{});
+  // 보통 창이 앞이 아니었으면(앱 창 · 작은 창) 닫은 사이드바도 없으니 다시 여는 법은 붙이지 않는다.
+  if(away&&!opened)await toast(tabId||away.tab?.id,sideAutoHide===true||!away.tab?text:text+' · 사이드바는 확장 아이콘을 눌러 다시 엽니다.').catch(()=>{});
   if(title&&text)tell(title,text);
   chrome.runtime.sendMessage({type:'capture-done',text}).catch(()=>{});
 }
@@ -897,12 +901,16 @@ function badgeConnect(){
 }
 // 마지막으로 쓰던 '보통' 창을 기억한다. 도크 창(팝업)에서 캡처를 부르면 어느 탭을 찍을지
 // 알 길이 없어 쓰는 값이다(예전에는 그 자리에서 '탭을 찾지 못했습니다' 로 끝났다).
+// lastNormalWindow 는 사이드바를 열 창(도크의 ☰), lastWebWindow 는 찍을 창이다 — 앱처럼 연 창 · 사이트의 작은 창도 웹페이지면 든다.
+const SEEN_WINDOWS=['normal','popup','app'];
 chrome.windows.onFocusChanged.addListener(id=>{
   if(id===chrome.windows.WINDOW_ID_NONE)return;
-  chrome.windows.get(id).then(one=>{
-    if(one?.type==='normal')chrome.storage.session.set({lastNormalWindow:id}).catch(()=>{});
+  chrome.windows.get(id,{populate:true,windowTypes:SEEN_WINDOWS}).then(one=>{
+    const tab=one?.tabs?.find(t=>t.active);
+    if(one?.type==='normal')chrome.storage.session.set({lastNormalWindow:id,lastWebWindow:id}).catch(()=>{});
+    else if(/^https?:/i.test(tab?.pendingUrl||tab?.url||''))chrome.storage.session.set({lastWebWindow:id}).catch(()=>{});
   }).catch(()=>{});
-});
+},{windowTypes:SEEN_WINDOWS});
 // 녹화 창이 사라지면 앱의 표시기·카메라 창도 함께 내린다.
 chrome.windows.onRemoved.addListener(id=>{
   if(!recordWindow||id!==recordWindow)return;
@@ -929,10 +937,15 @@ async function sideMark(windowId,open){
   await sideTabTell(windowId);
 }
 async function sideTabView(windowId){
-  const {sideAutoHide,sideTabSpot}=await chrome.storage.local.get(['sideAutoHide','sideTabSpot']);
+  const {sideAutoHide,sideTabSpot,manyScreens}=await chrome.storage.local.get(['sideAutoHide','sideTabSpot','manyScreens']);
   const on=sideAutoHide===true,spot=Number.isFinite(sideTabSpot)?Math.min(1,Math.max(0,sideTabSpot)):.5;
   const s=await state();
   if(!on||sideHold>0||recordWindow||s.locked)return {on,show:false,spot};
+  // 보통 브라우저 창에만 보인다. 앱처럼 연 창(설치한 웹앱 · --app)과 사이트가 띄운 작은 창(로그인 · 결제)도 웹페이지라 이 스크립트가
+  // 들어가지만, 거기서는 사이드바가 열리지 않고(sidePanel.open 은 성공이라 답한다 — 156 실측) 캡처는 다른 창을 찍는다(사용자 보고).
+  // on 은 그대로 준다: 그 탭이 보통 창으로 옮겨 가면 크기가 바뀔 때 다시 물어 책갈피가 돌아온다. 잠금(guard.js)은 이것과 따로 모든 창에 있다.
+  const win=await chrome.windows.get(windowId).catch(()=>null);
+  if(win?.type!=='normal')return {on,show:false,spot};
   const map=await sidePanelsOpen();
   let open=!!map[windowId];
   // 연 지 3초가 지났는데 사이드바가 하나도 없으면 닫힌 것이다(갓 연 사이드바는 아직 뜨는 중일 수 있다).
@@ -940,7 +953,9 @@ async function sideTabView(windowId){
     const panels=await chrome.runtime.getContexts({contextTypes:['SIDE_PANEL']}).catch(()=>null);
     if(panels&&!panels.length){await chrome.storage.session.set({sidePanels:{}});open=false;}
   }
-  return {on,show:!open,spot,guest:s.guest};
+  // 설명에 붙일 단축키. 못 읽어도 책갈피는 뜬다.
+  const keys=open?undefined:await shownKeys().catch(()=>undefined);
+  return {on,show:!open,spot,guest:s.guest,...(manyScreens===true?{many:true}:{}),...(keys?{keys}:{})};
 }
 // 화면에서 끌어 고르는 일(선택 영역 캡처 · 화면 조각). 사이드바가 다 닫히고 책갈피가 숨은 뒤에 시작해야, 고르는 동안 화면이
 // 움직이지 않고 앱이 찍는 멈춘 화면에도 사이드바와 책갈피가 들어가지 않는다. 앱이 없으면 선택 영역은 이 탭 안에서 고른다.
@@ -967,9 +982,41 @@ async function boardAnswer(reply){
   if(typeof again?.board==='boolean')return again;
   throw Error('발표 도우미 앱이 옛 버전이라 판서를 할 수 없습니다. 사이드바 ‘발표’ 탭의 ‘발표 프로그램 다운로드’에서 새 앱을 받아 다시 설치해 주세요.');
 }
+// ── 도크 창 · 다른 모니터로(v0.48.1) ──
+// 저장해 둔 자리의 모니터를 뺐으면 Chrome 이 그 자리를 거절한다. 예전에는 거기서 끝나 도크가 아예 열리지 않았다 — 지금 모니터에 다시 연다.
+const DOCK_SIZE={width:437,height:76};
+async function dockPop(spot){
+  const {dockSpot}=await chrome.storage.local.get('dockSpot'),url=chrome.runtime.getURL('dock.html');
+  const open=async at=>{
+    const made=await chrome.windows.create({url,type:'popup',...DOCK_SIZE,...at,focused:true});
+    // 만들 때 준 크기를 Chrome 이 흘려보내는 일이 있다(맥에서 확인). 만든 뒤 한 번 더 맞춘다.
+    await chrome.windows.update(made.id,{...at,...DOCK_SIZE}).catch(()=>{});
+    return true;
+  };
+  if(Number.isFinite(dockSpot?.left)&&Number.isFinite(dockSpot?.top))try{return await open({left:dockSpot.left,top:dockSpot.top});}catch{await chrome.storage.local.remove('dockSpot');}
+  try{return await open(spot);}catch{return open({});}
+}
+// 사이드바는 브라우저 창에 붙어 있어 저 혼자 다른 모니터로 가지 못한다. 같은 화면(panel.html)을 따로 창으로 띄우고 붙어 있던 것은 스스로 닫는다.
+// 창은 하나만 둔다. 띄운 창과 도크 창에서 부르면(windowId) 새로 만들지 않고 그 창을 옮긴다. 옆 모니터를 찾는 법은 lib/monitors.js.
+const AWAY_SIZE={width:420,height:600};
+async function otherMonitor(value,size,windowId){
+  const room=cleanRoom(value),{monitorTrail,awayWindow}=await chrome.storage.session.get(['monitorTrail','awayWindow']);
+  if(windowId===undefined&&Number.isInteger(awayWindow)&&await chrome.windows.update(awayWindow,{state:'normal',focused:true}).then(()=>true,()=>false))return {moved:false};
+  const place=(id,spot)=>chrome.windows.update(id,{state:'normal',...spot,...size,focused:true});
+  const open=async spot=>{
+    const made=await chrome.windows.create({url:chrome.runtime.getURL('panel.html?away=1'),type:'popup',...spot,...size,focused:true});
+    // 새 창은 준 자리를 흘려듣고 지금 모니터에 뜨는 일이 있다(156 실측). 한 번 더 놓는다.
+    return place(made.id,spot).catch(()=>made);
+  };
+  const found=await nextMonitor(room,size,Array.isArray(monitorTrail)?monitorTrail:[],spot=>(windowId===undefined?open(spot):place(windowId,spot)).catch(()=>null));
+  if(!found)await chrome.storage.local.remove('manyScreens');
+  if(!found)throw new Error('다른 모니터를 찾지 못했습니다. 모니터가 연결되어 있고 ‘화면 복제’ 가 아닌지 확인해 주세요.');
+  await chrome.storage.session.set({monitorTrail:found.trail,...(windowId===undefined?{awayWindow:found.made.id}:{})});
+  return {moved:true};
+}
 // 책갈피에서 펼친 세로 도크의 단추. 사이드바의 도크와 같은 일을 하고, 여기 적힌 것만 받는다.
 const SIDE_DOCK_SAY={stop:'stop',through:'pins-through',pins:'pins-clear'};
-async function sideDock(action,tab){
+async function sideDock(action,tab,room){
   const say=async(command,extra={})=>{
     let reply;
     try{ reply=await presenterSay({type:'presenter',action:command,...extra}); }catch(error){ throw appError(error); }
@@ -990,12 +1037,10 @@ async function sideDock(action,tab){
   if(action==='full')return runCapture('full',{notify:true});
   if(action==='lock')return lock('button');
   if(action==='pop'){
-    const {dockSpot}=await chrome.storage.local.get('dockSpot'),win=await chrome.windows.get(tab.windowId);
-    const size={width:437,height:76},left=Number.isFinite(dockSpot?.left)?dockSpot.left:Math.round((win.left||0)+((win.width||size.width)-size.width)/2),top=Number.isFinite(dockSpot?.top)?dockSpot.top:(win.top||0)+12;
-    const made=await chrome.windows.create({url:chrome.runtime.getURL('dock.html'),type:'popup',...size,left,top,focused:true});
-    await chrome.windows.update(made.id,{left,top,...size}).catch(()=>{});
-    return true;
+    const win=await chrome.windows.get(tab.windowId);
+    return dockPop({left:Math.round((win.left||0)+((win.width||DOCK_SIZE.width)-DOCK_SIZE.width)/2),top:(win.top||0)+12});
   }
+  if(action==='away')return otherMonitor(room,AWAY_SIZE);
   throw new Error('알 수 없는 도크 단추입니다.');
 }
 // 책갈피들에게 지금 모습을 알린다(windowId 가 없으면 모든 창). 책갈피는 숨을 때 화면에서 실제로 사라진 뒤에 답한다.
@@ -1099,7 +1144,7 @@ chrome.runtime.onMessage.addListener((m,sender,reply)=>{
     // 페이지 쪽 책갈피의 세로 도크. 맨 위 틀에서 온 것만, 잠겨 있지 않을 때만 받는다.
     if(m.type==='side-dock'){
       if(!sender.tab||sender.frameId!==0||(await state()).locked)throw new Error('지금은 쓸 수 없습니다.');
-      return sideDock(String(m.action),sender.tab);
+      return sideDock(String(m.action),sender.tab,m.room);
     }
     if(m.type==='side-spot'){
       const spot=Number(m.spot);
@@ -1130,6 +1175,15 @@ chrome.runtime.onMessage.addListener((m,sender,reply)=>{
     }
     // 사이드바 · 따로 띄운 도크의 선택 영역. {tab:true} 면 부른 쪽이 탭 안에서 고른다.
     if(m.type==='area-pick')return areaPick();
+    if(m.type==='dock-pop'){const room=cleanRoom(m.room);return dockPop({left:middle(room,DOCK_SIZE).left,top:room.top+12});}
+    // 사이드바(붙어 있는 것 · 띄운 창)와 도크 창의 ‘다른 모니터로’. 창이 스스로 부르면 그 창을 옮긴다.
+    if(m.type==='other-monitor'){
+      if((await state()).locked)throw new Error('먼저 프로필 잠금을 해제하세요.');
+      const mine=m.move===true?sender.tab?.windowId:undefined;
+      if(m.move===true&&!Number.isInteger(mine))throw new Error('창을 찾지 못했습니다.');
+      const now=mine===undefined?null:await chrome.windows.get(mine);
+      return otherMonitor(m.room,now?{width:now.width,height:Math.min(now.height,AWAY_SIZE.height)}:AWAY_SIZE,mine);
+    }
     if(m.type==='side-pick'){if((await state()).locked)throw new Error('먼저 프로필 잠금을 해제하세요.');return sidePick(m.action==='snip'?'snip':'snip-save',m.after&&String(m.after),550);}
     if(m.type==='side-panel'){
       const windowId=Number(m.windowId);

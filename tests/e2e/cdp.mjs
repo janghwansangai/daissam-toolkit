@@ -24,6 +24,7 @@ export class Chrome {
     fs.mkdirSync(this.profile, {recursive: true}); fs.mkdirSync(this.downloads, {recursive: true});
     this.proc = spawn(CHROME, [`--user-data-dir=${this.profile}`, `--remote-debugging-port=${this.port}`, `--load-extension=${this.ext}`, `--disable-extensions-except=${this.ext}`,
       '--no-first-run', '--no-default-browser-check', '--use-mock-keychain', ...(process.env.CHROME_HEADFUL ? [] : ['--headless=new']), '--disable-features=DisableLoadExtensionCommandLineSwitch', ...this.args, 'about:blank'], {stdio: 'ignore'});
+    process.on('exit', () => { try { this.proc.kill('SIGKILL'); } catch {} });   // 시험이 중간에 멈춰도 Chrome 을 남기지 않는다(남으면 사용자의 Chrome 창이 안 뜬다)
     for (let i = 0; i < 150; i++) {
       try { this.wsUrl = (await (await fetch(`http://127.0.0.1:${this.port}/json/version`)).json()).webSocketDebuggerUrl; break; } catch { await sleep(200); }
     }

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {HOT_DEFAULTS,HOT_ORDER,hotParse,hotNorm,hotShow,hotFromEvent,hotCheck,hotText,hotClean} from '../extension/lib/keys.js';
+import {readFileSync} from 'node:fs';
+import {HOT_DEFAULTS,HOT_ORDER,hotParse,hotNorm,hotShow,hotFromEvent,hotCheck,hotText,hotClean,boardCombo,dockKeys} from '../extension/lib/keys.js';
 
 const key=(code,mods={})=>({code,ctrlKey:!!mods.ctrl,altKey:!!mods.alt,shiftKey:!!mods.shift,metaKey:!!mods.meta});
 
@@ -65,4 +66,22 @@ test('앱에 보내는 글과, 망가진 값이 들어왔을 때의 되돌리기
   assert.equal(고친것.사라진칸, undefined);             // 모르는 칸은 버린다
   assert.deepEqual(Object.keys(고친것).sort(), [...HOT_ORDER].sort());
   assert.deepEqual(hotClean(undefined), HOT_DEFAULTS);
+});
+
+test('도크 · 책갈피 설명의 단축키: 운영체제마다의 표기 · 사용자가 바꾼 조합 · 정하지 않은 Chrome 글쇠는 빠진다', () => {
+  assert.deepEqual(dockKeys('mac'), {start:'⌃⌥P',stop:'⌃⌥P · Esc',focus:'⌃⌥F',snip:'⌃⌥S',clip:'⌃⌥V',through:'⌃⌥T',pins:'⌃⌥D',board:'⌃⌥W'});
+  const win=dockKeys('win',{focus:'ctrl+shift+G',snip:'망가진 값'},[{name:'capture-area',shortcut:'Ctrl+Shift+1'},{name:'capture-full',shortcut:''},{name:'lock-profile-key',shortcut:'Alt+Shift+L'}]);
+  assert.equal(win.focus,'Ctrl+Shift+G');assert.equal(win.snip,'Ctrl+Alt+S');assert.equal(win.board,'Ctrl+Alt+W');
+  assert.equal(win.area,'Ctrl+Shift+1');assert.equal('full' in win,false);assert.equal(win.lock,'Alt+Shift+L');
+});
+
+test('판서 단축키가 비켜 가는 차례는 두 앱과 같다', () => {
+  assert.equal(boardCombo(HOT_DEFAULTS),'ctrl+alt+W');
+  assert.equal(boardCombo({...HOT_DEFAULTS,snip:'alt+ctrl+w'}),'ctrl+alt+shift+W');
+  assert.equal(boardCombo({...HOT_DEFAULTS,snip:'ctrl+alt+W',clip:'ctrl+alt+shift+W'}),'ctrl+alt+Q');
+  const full={...HOT_DEFAULTS,snip:'ctrl+alt+W',clip:'ctrl+alt+shift+W',clear:'ctrl+alt+Q'};
+  assert.equal(boardCombo(full),undefined);assert.equal('board' in dockKeys('mac',full),false);
+  for (const [file,spare,first] of [['presenter/macos/Presenter.swift',/spare=\["ctrl\+alt\+shift\+W","ctrl\+alt\+Q"\]/,/"board":"ctrl\+alt\+W"/],['presenter/windows/Presenter.cs',/Spare=\{"ctrl\+alt\+shift\+W","ctrl\+alt\+Q"\}/,/\{"board","ctrl\+alt\+W"\}/]]) {
+    const source=readFileSync(file,'utf8');assert.match(source,spare,file);assert.match(source,first,file);
+  }
 });

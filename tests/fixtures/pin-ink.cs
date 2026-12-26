@@ -53,6 +53,7 @@ namespace System.Drawing {
     public void FillRectangle(Brush b,Rectangle r){b.Alive();} public void FillRectangle(Brush b,RectangleF r){b.Alive();} public void FillRectangle(Brush b,float x,float y,float w,float h){b.Alive();}
     public void FillEllipse(Brush b,Rectangle r){b.Alive();Say("rub "+r);}
     public void FillPolygon(Brush b,PointF[] q){b.Alive();foreach(PointF a in q)Fine(a.X,a.Y);Say("head "+q[0]);}
+    public void DrawPolygon(Pen p,PointF[] q){p.Alive();if(q.Length<3)throw new ArgumentException();foreach(PointF a in q)Fine(a.X,a.Y);Say("polygon "+q.Length);} public void DrawBezier(Pen p,float a,float b,float c,float d,float e,float f,float g,float h){p.Alive();Fine(a,b,c,d,e,f,g,h);Say("bezier");}
     public void FillPath(Brush b,GraphicsPath p){b.Alive();p.Alive();} public void DrawPath(Pen b,GraphicsPath p){b.Alive();p.Alive();Say("path");}
     public void DrawString(string s,Font f,Brush b,RectangleF r,StringFormat q=null){f.Alive();b.Alive();if(q!=null)q.Alive();Say("text "+s);}
     public void DrawString(string s,Font f,Brush b,float x,float y){f.Alive();b.Alive();Say("text "+s);}
@@ -66,41 +67,48 @@ namespace System.Drawing.Imaging{public enum PixelFormat{None,Format32bppPArgb,F
 namespace System.Drawing.Drawing2D{
   public enum InterpolationMode{Default,HighQualityBicubic,NearestNeighbor} public enum SmoothingMode{None,AntiAlias} public enum PixelOffsetMode{Default,Half} public enum CompositingMode{SourceOver,SourceCopy}
   public enum LineCap{Flat,Round} public enum LineJoin{Miter,Round} public enum DashStyle{Solid,Dash} public class GraphicsState{}
-  public class GraphicsPath:Res{public void AddLine(PointF a,PointF b){}public void AddBezier(PointF a,PointF b,PointF c,PointF d){}public void AddBeziers(PointF[] q){Alive();if(q.Length<4||(q.Length-1)%3!=0)throw new ArgumentException("베지에 점의 수 "+q.Length);foreach(PointF a in q)if(float.IsNaN(a.X+a.Y)||float.IsInfinity(a.X+a.Y))throw new ArgumentException();}public void CloseFigure(){}public void AddString(string s,FontFamily f,int st,float size,PointF at,StringFormat q){}}
+  public class GraphicsPath:Res{public void AddLine(PointF a,PointF b){}public void AddLine(float a,float b,float c,float d){}public void AddBezier(PointF a,PointF b,PointF c,PointF d){}public void AddBezier(float a,float b,float c,float d,float e,float f,float g,float h){}public void AddBeziers(PointF[] q){Alive();if(q.Length<4||(q.Length-1)%3!=0)throw new ArgumentException("베지에 점의 수 "+q.Length);foreach(PointF a in q)if(float.IsNaN(a.X+a.Y)||float.IsInfinity(a.X+a.Y))throw new ArgumentException();}public void CloseFigure(){}public void AddString(string s,FontFamily f,int st,float size,PointF at,StringFormat q){}}
 }
 namespace System.Windows.Forms{
-  [Flags]public enum MouseButtons{None=0,Left=1,Right=2} [Flags]public enum Keys{None=0,Back=8,Enter=13,Escape=27,Space=32,Delete=46,D0=48,D1,D2,D3,A=65,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,D4=52,D5,D6,ProcessKey=229,Shift=65536,Control=131072}
-  public class MouseEventArgs:EventArgs{public MouseButtons Button;public int Clicks=1,Delta;public Point Location;public MouseEventArgs(MouseButtons b,Point p){Button=b;Location=p;}}
-  public class KeyEventArgs:EventArgs{public Keys KeyCode;public bool Handled,SuppressKeyPress,Alt,Control;public KeyEventArgs(Keys k){KeyCode=k;}}
+  [Flags]public enum MouseButtons{None=0,Left=1,Right=2} [Flags]public enum Keys{None=0,Back=8,Enter=13,Escape=27,Space=32,Delete=46,D0=48,D1,D2,D3,A=65,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,D4=52,D5,D6,ProcessKey=229,Shift=65536,Control=131072,Alt=0x40000}
+  public class MouseEventArgs:EventArgs{public MouseButtons Button;public int Clicks=1,Delta;public Point Location;public int X{get{return Location.X;}}public int Y{get{return Location.Y;}}public MouseEventArgs(MouseButtons b,Point p){Button=b;Location=p;}}
+  public class KeyEventArgs:EventArgs{public Keys KeyCode;public bool Handled,SuppressKeyPress,Alt,Control,Shift;public KeyEventArgs(Keys k){KeyCode=k;}}
   public delegate void KeyEventHandler(object s,KeyEventArgs e); public class PaintEventArgs:EventArgs{public Graphics Graphics=new Graphics();public Rectangle ClipRectangle;} public class FormClosedEventArgs:EventArgs{} public class FormClosingEventArgs:EventArgs{public bool Cancel;}
-  public struct Message{public int Msg;public IntPtr Result;} public class Cursor{public static Point Position{get{return Control.MousePosition;}}} public static class Cursors{public static Cursor Cross=new Cursor();}
+  public struct Message{public int Msg;public IntPtr Result,WParam,LParam;} public class Cursor{public static Point Position{get{return Control.MousePosition;}}} public static class Cursors{public static Cursor Cross=new Cursor();}
   public enum FormBorderStyle{None} public enum FormStartPosition{Manual} public enum BorderStyle{None} public enum RichTextBoxScrollBars{None} public enum DialogResult{OK,Cancel}
   public class CreateParams{public int ExStyle;}
   public class Box_:List<Control>{public Control Owner;public new void Add(Control c){base.Add(c);c.Parent=Owner;}}
   public class Control{
     static int next=100;public static Point MousePosition;public static Keys ModifierKeys;public Control Parent;
     public Control(){Controls=new Box_{Owner=this};} public Box_ Controls;public bool IsDisposed;public int Paints;
-    IntPtr handle;public bool IsHandleCreated{get{return handle!=IntPtr.Zero;}} public IntPtr Handle{get{if(handle==IntPtr.Zero){handle=new IntPtr(next++);BrowserSheriff.Native.Z.Insert(0,handle);}return handle;}}
-    public Rectangle Bounds;public Point Location{get{return Bounds.Location;}set{Bounds.Location=value;}}public Size Size{get{return Bounds.Size;}set{Bounds.Size=value;}}public Size ClientSize{get{return Bounds.Size;}}
+    IntPtr handle;public bool IsHandleCreated{get{return handle!=IntPtr.Zero;}} public IntPtr Handle{get{if(handle==IntPtr.Zero){handle=new IntPtr(next++);BrowserSheriff.Native.Z.Insert(0,handle);if(this is Form)Form.All[handle]=(Form)this;}return handle;}}
+    public Rectangle Bounds;public Point Location{get{return Bounds.Location;}set{Bounds.Location=value;}}public Size Size{get{return Bounds.Size;}set{Bounds.Size=value;}}public Size ClientSize{get{return Bounds.Size;}}public Rectangle ClientRectangle{get{return new Rectangle(0,0,Width,Height);}}
     public int Left{get{return Bounds.Left;}}public int Top{get{return Bounds.Top;}}public int Right{get{return Bounds.Right;}}public int Bottom{get{return Bounds.Bottom;}}public int Width{get{return Bounds.Width;}}public int Height{get{return Bounds.Height;}}
     public Color BackColor,ForeColor;public Font Font;public bool Visible;public Cursor Cursor;
     // 메시지 고리. 부친 일은 Pump 에서 차례로 한다.
     public static Queue<Action> Posts=new Queue<Action>();public void BeginInvoke(Delegate d){if(!IsHandleCreated||IsDisposed)throw new InvalidOperationException("창이 없는데 부쳤습니다");Posts.Enqueue((Action)d);}
     public static void Pump(){for(int i=0;Posts.Count>0;i++){if(i>1000)throw new Exception("일이 끝없이 이어진다");Posts.Dequeue()();}}
-    public void Invalidate(){Paints++;} public bool Focus(){return true;} public void Show(){IntPtr h=Handle;Visible=true;} public void Hide(){Visible=false;}
-    public void BringToFront(){if(this is Form){BrowserSheriff.Native.Z.Remove(Handle);BrowserSheriff.Native.Z.Insert(0,Handle);}} public virtual void Dispose(){if(Parent!=null)Parent.Controls.Remove(this);IsDisposed=true;}
+    public void Invalidate(){Paints++;} public void Invalidate(Rectangle r){Paints++;} public bool Focus(){return true;} public void Show(){IntPtr h=Handle;Visible=true;} public void Hide(){Visible=false;}
+    public void BringToFront(){if(this is Form)Form.Together((Form)this,new IntPtr(-1));} public virtual void Dispose(){if(Parent!=null)Parent.Controls.Remove(this);IsDisposed=true;}
   }
   public class Form:Control{
     public FormBorderStyle FormBorderStyle;public FormStartPosition StartPosition;public bool ShowInTaskbar,TopMost,KeyPreview;protected bool DoubleBuffered;public double Opacity=1;public ContextMenuStrip ContextMenuStrip;
-    public Form Owner;public static Form ActiveForm;public void Activate(){if(IsDisposed)throw new ObjectDisposedException(GetType().Name);ActiveForm=this;BringToFront();}
+    public Form Owner;public static Form ActiveForm;public event EventHandler Activated;protected virtual void OnActivated(EventArgs e){if(Activated!=null)Activated(this,e);}
+    public void Activate(){if(IsDisposed)throw new ObjectDisposedException(GetType().Name);bool fresh=ActiveForm!=this;ActiveForm=this;BringToFront();if(fresh)OnActivated(EventArgs.Empty);}
+    // 진짜 윈도우에서 앞으로 나오는 창은 주인 창 · 딸린 창을 함께 데리고 움직인다(주인이 맨 아래). 앱 코드가 그 셈을 이기는지 보려고 여기서도 그렇게 한다.
+    public static Dictionary<IntPtr,Form> All=new Dictionary<IntPtr,Form>();
+    public static void Together(Form f,IntPtr after){List<IntPtr> z=BrowserSheriff.Native.Z;Form root=f;while(root.Owner!=null)root=root.Owner;Func<IntPtr,Form> top=h=>{Form g;if(!All.TryGetValue(h,out g))return null;while(g.Owner!=null)g=g.Owner;return g;};
+      List<IntPtr> group=z.Where(h=>top(h)==root&&h!=root.Handle).ToList();group.Add(root.Handle);foreach(IntPtr h in group)z.Remove(h);z.InsertRange(after==new IntPtr(-1)||!z.Contains(after)?0:z.IndexOf(after)+1,group);}
     public void Close(){if(IsDisposed)return;FormClosingEventArgs e=new FormClosingEventArgs();OnFormClosing(e);if(e.Cancel)return;OnFormClosed(new FormClosedEventArgs());Visible=false;BrowserSheriff.Native.Z.Remove(Handle);IsDisposed=true;}
-    protected virtual void OnFormClosing(FormClosingEventArgs e){} protected virtual void WndProc(ref Message m){} protected virtual void OnPaintBackground(PaintEventArgs e){} protected virtual bool ShowWithoutActivation{get{return false;}}
-    protected virtual void OnPaint(PaintEventArgs e){} protected virtual void OnMouseEnter(EventArgs e){} protected virtual void OnMouseLeave(EventArgs e){} protected virtual void OnMouseDown(MouseEventArgs e){} protected virtual void OnMouseMove(MouseEventArgs e){} protected virtual void OnMouseUp(MouseEventArgs e){} protected virtual void OnMouseWheel(MouseEventArgs e){} protected virtual void OnKeyDown(KeyEventArgs e){} protected virtual void OnFormClosed(FormClosedEventArgs e){} protected virtual CreateParams CreateParams{get{return new CreateParams();}}
+    protected virtual void OnFormClosing(FormClosingEventArgs e){} // 배율이 다른 모니터로 가면(WM_DPICHANGED) 진짜 윈폼은 창을 새 배율로 키운다. 걸러 내지 않으면 여기서도 커진다.
+    protected virtual void WndProc(ref Message m){if(m.Msg==0x02E0)Bounds=new Rectangle(Left,Top,Width*3/2,Height*3/2);} public void Dpi_(){Message m=new Message{Msg=0x02E0};WndProc(ref m);} protected virtual void OnPaintBackground(PaintEventArgs e){} protected virtual bool ShowWithoutActivation{get{return false;}}
+    protected virtual void OnPaint(PaintEventArgs e){} protected virtual void OnMouseEnter(EventArgs e){} protected virtual void OnMouseLeave(EventArgs e){} protected virtual void OnMouseDown(MouseEventArgs e){} protected virtual void OnMouseMove(MouseEventArgs e){} protected virtual void OnMouseUp(MouseEventArgs e){} protected virtual void OnMouseWheel(MouseEventArgs e){} protected virtual void OnKeyDown(KeyEventArgs e){} protected virtual void OnKeyUp(KeyEventArgs e){} protected virtual bool ProcessCmdKey(ref Message m,Keys k){return false;} protected virtual void OnFormClosed(FormClosedEventArgs e){} protected virtual CreateParams CreateParams{get{return new CreateParams();}}
     // 사람 손
     public void Paint_(){OnPaint(new PaintEventArgs());} public void Enter_(){OnMouseEnter(EventArgs.Empty);} public void Leave_(){OnMouseLeave(EventArgs.Empty);}
     static void At(Form f,Point p){Control.MousePosition=new Point(p.X+f.Left,p.Y+f.Top);}
     public void Down_(Point p,MouseButtons b=MouseButtons.Left){At(this,p);OnMouseDown(new MouseEventArgs(b,p));} public void Move_(Point p,MouseButtons b=MouseButtons.Left){At(this,p);OnMouseMove(new MouseEventArgs(b,p));} public void Up_(Point p){At(this,p);OnMouseUp(new MouseEventArgs(MouseButtons.Left,p));}
-    public KeyEventArgs Key_(Keys k){KeyEventArgs e=new KeyEventArgs(k);OnKeyDown(e);return e;}
+    public void Wheel_(int d){OnMouseWheel(new MouseEventArgs(MouseButtons.None,new Point(Control.MousePosition.X-Left,Control.MousePosition.Y-Top)){Delta=d});} // 글쇠 하나를 눌렀다 뗀다. 진짜 윈도우처럼 누름은 ProcessCmdKey 를 먼저 거치고, 앞서부터 눌려 있던 것이면 LParam 의 30번 비트가 선다.
+    public KeyEventArgs Key_(Keys k){KeyEventArgs e=Push_(k);if(!IsDisposed)Lift_(k);return e;} public KeyEventArgs Push_(Keys k,bool again=false,bool shift=false){Message m=new Message{Msg=0x100,LParam=new IntPtr(again?0x40000001:1)};KeyEventArgs e=new KeyEventArgs(k){Shift=shift};ProcessCmdKey(ref m,k);OnKeyDown(e);return e;} public void Lift_(Keys k){OnKeyUp(new KeyEventArgs(k));}
   }
   public class RichTextBox:Control{
     string text="";List<Color> tint=new List<Color>();int start,len;Color nextInk;
@@ -117,7 +125,7 @@ namespace System.Windows.Forms{
   public class ContextMenuStrip{public Items Items=new Items();public event System.ComponentModel.CancelEventHandler Opening;public bool Opens(){System.ComponentModel.CancelEventArgs e=new System.ComponentModel.CancelEventArgs();if(Opening!=null)Opening(this,e);return !e.Cancel;}}
   public class ColorDialog:Res{public Color Color;public bool FullOpen,AnyColor;public DialogResult ShowDialog(Form f){return DialogResult.OK;}}
   public static class Clipboard{public static void SetImage(Image i){i.Alive();}}
-  public class Screen{public Rectangle Bounds,WorkingArea;public static Screen[] AllScreens;public static Screen FromPoint(Point p){foreach(Screen s in AllScreens)if(s.WorkingArea.Contains(p))return s;return AllScreens[0];}public static Screen FromRectangle(Rectangle r){return FromPoint(new Point(r.X+r.Width/2,r.Y+r.Height/2));}}
+  public class Screen{public Rectangle Bounds,WorkingArea;public string DeviceName{get{return Bounds.ToString();}}public static Screen[] AllScreens;public static Screen FromPoint(Point p){foreach(Screen s in AllScreens)if(s.WorkingArea.Contains(p))return s;return AllScreens[0];}public static Screen FromRectangle(Rectangle r){return FromPoint(new Point(r.X+r.Width/2,r.Y+r.Height/2));}}
 }
 namespace BrowserSheriff {
   static class Native{
@@ -132,19 +140,53 @@ namespace BrowserSheriff {
     public static List<IntPtr> Z=new List<IntPtr>();public static int Moves=0;public static uint Real=0;
     public static IntPtr GetWindowLongPtr(IntPtr w,int i){long v;return Style.TryGetValue(w.ToInt64(),out v)?new IntPtr(v):IntPtr.Zero;}public static IntPtr SetWindowLongPtr(IntPtr w,int i,IntPtr v){Style[w.ToInt64()]=v.ToInt64();return v;}public static uint ImmGetVirtualKey(IntPtr w){return Real;}
     public static IntPtr GetTopWindow(IntPtr w){return Z.Count>0?Z[0]:IntPtr.Zero;}public static IntPtr GetWindow(IntPtr w,uint c){int i=Z.IndexOf(w);return i>=0&&i+1<Z.Count?Z[i+1]:IntPtr.Zero;}
-    public static bool Stubborn=false;
-    public static bool SetWindowPos(IntPtr w,IntPtr after,int x,int y,int a,int b,uint f){if((f&0x10)==0)throw new Exception("창을 활성화한다");Moves++;if(Stubborn)return false;Z.Remove(w);if(after==new IntPtr(-1))Z.Insert(0,w);else Z.Insert(Z.IndexOf(after)+1,w);return true;}
+    public static bool Stubborn=false;public static int Mag=0;public struct Point{public int X,Y;} public struct MagMatrix{public float M00,M02,M11,M12,M22;} public static MagMatrix Seen;public static bool MagSetWindowTransform(IntPtr w,ref MagMatrix m){Seen=m;return true;}
+    public static bool MagInitialize(){Mag++;return true;} public static bool MagUninitialize(){Mag--;return true;} public static bool GetCursorPos(out Point p){p=new Point{X=Control.MousePosition.X,Y=Control.MousePosition.Y};return true;}
+    // 휠 훅. 실제 콜백(WheelHook)을 그대로 부르고, 다음으로 넘겼는지 삼켰는지를 돌려준다.
+    public delegate IntPtr Hook(int code,IntPtr message,IntPtr data);public struct Mouse{public Point pt;public uint mouseData,flags,time;public UIntPtr extra;} public static Hook Low;public static int Hooks=0;
+    public static IntPtr SetWindowsHookEx(int type,Hook callback,IntPtr module,uint thread){if(type!=14||Low!=null)throw new Exception("휠 훅을 두 번 걸었다");Low=callback;Hooks++;return new IntPtr(900+Hooks);} public static bool UnhookWindowsHookEx(IntPtr h){if(Low==null)throw new Exception("없는 훅을 풀었다");Low=null;return true;}
+    public static IntPtr CallNextHookEx(IntPtr h,int code,IntPtr message,IntPtr data){return IntPtr.Zero;} public static IntPtr GetModuleHandle(string n){return IntPtr.Zero;} public static bool EscDown=false;public static short GetAsyncKeyState(int key){if(key==0x1B)return EscDown?(short)-32768:(short)0;return (Control.ModifierKeys&(key==0x11?Keys.Control:key==0x12?Keys.Alt:Keys.Shift))!=0?(short)-32768:(short)0;}
+    // 전역 글쇠. 다른 프로그램이 이미 가진 것(Owned)은 거절한다. 두 번 걸거나 없는 것을 풀면 잘못이다.
+    public static Dictionary<int,uint> Hot=new Dictionary<int,uint>();public static HashSet<uint> Owned=new HashSet<uint>();public static int HotCalls=0;public static List<uint> Sent=new List<uint>();
+    public static bool RegisterHotKey(IntPtr w,int id,uint mods,uint key){HotCalls++;if(Hot.ContainsKey(id))throw new Exception("글쇠를 두 번 걸었다");if(mods!=0x4001)throw new Exception("Alt 하나가 아니다");if(Owned.Contains(key))return false;Hot[id]=key;return true;}
+    public static bool UnregisterHotKey(IntPtr w,int id){HotCalls++;if(!Hot.Remove(id))throw new Exception("없는 글쇠를 풀었다");return true;}
+    public static void keybd_event(byte key,byte scan,uint flags,UIntPtr extra){Sent.Add(key|flags<<8);}
+    public static bool SetWindowPos(IntPtr w,IntPtr after,int x,int y,int a,int b,uint f){if((f&0x10)==0)throw new Exception("창을 활성화한다");Moves++;if(Stubborn)return false;Form f_;if((f&0x200)==0&&Form.All.TryGetValue(w,out f_)&&(f_.Owner!=null||Form.All.Values.Any(o=>o.Owner==f_&&!o.IsDisposed))){Form.Together(f_,after);return true;}Z.Remove(w);if(after==new IntPtr(-1))Z.Insert(0,w);else Z.Insert(Z.IndexOf(after)+1,w);return true;}
   }
-  class SpotlightWindow:Form{} class PointerWindow:Form{} class CameraForm:Form{} class BadgeForm:Form{} class ZoomLens:Form{public Rectangle Area;public float Level=1;}
+  class SpotlightWindow:Form{public SpotlightWindow(){} public SpotlightWindow(Rectangle r,double d){} public void Cover(Rectangle r){} public Point At;public void Focus(Point p,int r){At=p;}}
+  class PointerWindow:Form{public const int Frame=8;public Color Ink;public int Half=52;public void Wear(int span,bool ring){}} class CameraForm:Form{} class BadgeForm:Form{}
+  // 확대 렌즈. 자리 셈(Look)은 실제 코드이고 돋보기만 가짜다. Broken 이면 만들지 못한 것으로 친다.
+  class ZoomLens:Form{public static bool Broken=false;public Rectangle Area;public float Level=1;IntPtr lens=new IntPtr(1);float shownLevel=-1;int shownX=int.MinValue,shownY=int.MinValue;
+    public ZoomLens(){} public ZoomLens(Rectangle area){Area=area;Bounds=area;if(Broken)lens=IntPtr.Zero;} public bool Ready{get{return lens!=IntPtr.Zero;}} public new void Dispose(){Close();} public void Repaint(){} public void LeaveOut(IntPtr[] w){}
+    /*LOOK*/
+  }
+  class Tray{public string Text="";} class Label_{public string Label="F";public int Key;public bool Matches(int mods,int key){return Key!=0&&mods==3&&key==Key;}} static class MessageBox{public static void Show(string s){}}
   sealed class Presenter{
     public const string ShotsName="캡처이미지";public static string Saved="";public static string SavePin(Image i,string prefix="다있쌤-핀-"){i.Alive();Saved=prefix;return "a.png";}
     public static string Box;public static int Grabs=0,GrabFails=0;public static Bitmap Grab(Rectangle r,IntPtr without){Grabs++;if(GrabFails>0){GrabFails--;throw new InvalidOperationException("찍지 못함");}return new Bitmap(r.Width,r.Height);}
     public string Told="";public void Tell(string t){Told=t;}public Form snipper;public bool snipping=false,viewDirty=false;public static float Dots=1;static float ScaleOf(Point p){return Dots;}
+    public Form help=new Form();public Presenter(){IntPtr made=help.Handle;} public void Swap_(){SwapBoard();Control.Pump();}
     /*HOST*/
+    /*ZOOM*/
+    public bool quiet=false,active=false,initialized=false,focus=false,drawnFocus=false;public int hooks=0;long zoomedAt=0;int focusRadius=170,ringSpan=104,lastX,lastY,drawnRadius=-1;string trayText="",ringHex="";double focusDim=.5;
+    System.Windows.Forms.Timer timer;public Tray tray=new Tray();IntPtr[] lensLeave=new IntPtr[0];Dictionary<string,Label_> combos=new Dictionary<string,Label_>{{"focus",new Label_()},{"board",new Label_{Label="Ctrl+Alt+W",Key=0x57}},{"snip",new Label_()},{"clip",new Label_()},{"clear",new Label_()},{"unlock",new Label_()}};
+    bool StartHooks(){hooks++;return true;} void StopHooks(){hooks=0;} void KeepLenses(){} static Color Colour(string s){return Color.Red;} void SetFocusMode(bool on){focus=on;}
+    public void Tick(){UpdateView();} public void Ago(int ms){zoomedAt-=ms;} public void Present(){if(quiet)Promote();else{StartQuiet();Promote();}} public void Whirl(short d){Wheel(d,false);} public void Escape(){EscapeKey();}
     public List<PinForm> pins=new List<PinForm>();public SpotlightWindow spot;public PointerWindow pointer;public CameraForm cameraView;public BadgeForm badge;public Dictionary<string,ZoomLens> lenses=new Dictionary<string,ZoomLens>();
-    public void PlacePins(){foreach(PinForm pin in pins)pin.Place();}public void Forget(PinForm p){pins.Remove(p);}public void ClearPins(){}public void PublishState(){}
+    public void PlacePins(){foreach(PinForm pin in pins)pin.Place();}public void Forget(PinForm p){pins.Remove(p);}public void ClearPins(){}public void PublishState(){SyncWheelHook();}
+    IntPtr wheelHook=IntPtr.Zero;Native.Hook wheelCallback;
+    // 마우스 자리에서 휠을 굴린다. 우리가 삼켰으면 참, 쓰던 프로그램으로 넘겼으면 거짓.
+    public bool Roll(int delta,Keys held){
+      if(Native.Low==null)return false;Control.ModifierKeys=held;IntPtr at=Marshal.AllocHGlobal(Marshal.SizeOf(typeof(Native.Mouse)));
+      try{Marshal.StructureToPtr(new Native.Mouse{pt=new Native.Point{X=Control.MousePosition.X,Y=Control.MousePosition.Y},mouseData=(uint)(delta<<16)},at,false);return Native.Low(0,new IntPtr(0x020A),at)!=IntPtr.Zero;}
+      finally{Marshal.FreeHGlobal(at);Control.ModifierKeys=Keys.None;Control.Pump();}
+    }
+    // 발표 중의 글쇠. 실제 훅 콜백에 넣는다. 삼켰으면 참.
+    IntPtr keyHook=IntPtr.Zero;void Dispatch(Action a){a();} void ToggleFocus(){} void BeginSnip(){} void PinClipboard(){} void ThroughPins(){}
+    public bool Tap_(Keys k,bool down){IntPtr at=Marshal.AllocHGlobal(4);try{Marshal.WriteInt32(at,(int)k);return KeyHook(0,new IntPtr(down?0x100:0x101),at)!=IntPtr.Zero;}finally{Marshal.FreeHGlobal(at);Control.Pump();}}
+    /*WHEEL*/
     /*ORDER*/
-    public void Keep(){KeepOrder();} public void Hold(){orderAgain=0;} public void Tuck(){TuckLenses();}
+    public void Keep(){KeepOrder();} public void Hold(){orderAgain=0;} public void Shoot_(bool on){Shoot(on);} public void Tuck(){TuckLenses();}
   }
   /*KIT*/
   /*PIN*/
@@ -252,10 +294,16 @@ namespace BrowserSheriff {
       Func<Form,int> z=f=>Native.Z.IndexOf(f.Handle);
       Native.Moves=0;h.Keep();Is("순서가 맞으면 창을 건드리지 않는다",Native.Moves==0);
       a.BringToFront();h.Keep();Is("핀을 누르면 원이 도로 위로",z(h.pointer)<z(a)&&z(h.badge)<z(h.pointer));Is("누른 핀은 핀 가운데 맨 앞에 남는다",z(a)<z(c)&&z(c)<z(b));
-      h.spot=new SpotlightWindow();h.spot.Show();h.Hold();h.Keep();Is("집중 덮개는 모든 핀 아래, 원은 모든 핀 위",z(h.spot)>z(a)&&z(h.spot)>z(b)&&z(h.spot)>z(c)&&z(h.pointer)<z(a)&&z(h.pointer)<z(b)&&z(h.pointer)<z(c));Is("핀끼리 순서는 그대로",z(a)<z(c)&&z(c)<z(b));
+      h.spot=new SpotlightWindow();h.spot.Show();h.Hold();h.Keep();Is("집중 덮개는 모든 핀 위, 원은 덮개 위",new[]{a,b,c}.All(pin=>z(h.spot)<z(pin))&&z(h.pointer)<z(h.spot)&&z(h.badge)<z(h.pointer));Is("핀끼리 순서는 그대로",z(a)<z(c)&&z(c)<z(b));
       Form menu=new Form();menu.Show();c.BringToFront();menu.BringToFront();h.Hold();h.Keep();Is("열린 핀 메뉴를 핀이 덮지 않는다",z(menu)<z(c));
-      ZoomLens lens=new ZoomLens();lens.Show();h.lenses["1"]=lens;h.Tuck();Is("확대 렌즈는 우리 표시들 바로 아래",new Form[]{h.spot,a,b,c,h.pointer,h.badge}.All(f=>z(f)<z(lens))&&z(lens)==z(h.spot)+1);Is("렌즈를 넣어도 핀 순서는 그대로",z(c)<z(a)&&z(a)<z(b));
-      b.BringToFront();h.spot.BringToFront();h.Hold();h.Keep();Is("확대 · 집중 · 핀을 함께 써도 순서가 맞다",z(h.badge)<z(h.pointer)&&z(h.pointer)<z(b)&&z(b)<z(h.spot)&&z(h.spot)<z(lens));
+      ZoomLens lens=new ZoomLens();lens.Show();h.lenses["1"]=lens;h.Tuck();Is("확대 렌즈는 우리 표시들 바로 아래",new Form[]{h.spot,a,b,c,h.pointer,h.badge}.All(f=>z(f)<z(lens))&&z(lens)==z(b)+1);Is("렌즈를 넣어도 핀 순서는 그대로",z(c)<z(a)&&z(a)<z(b));
+      // 마우스를 어디로 옮겨도 렌즈가 읽는 네모는 모니터 안이고 렌즈를 빈틈없이 덮는다(맥에서 가장자리가 비어 깜박인 일, 2026-12-25). 마우스 밑의 점은 제자리다.
+      string bare="",drift="";foreach(Rectangle stage in new[]{new Rectangle(0,0,1920,1080),new Rectangle(-1366,120,1366,768),new Rectangle(1920,-300,3840,2160)}){ZoomLens eye=new ZoomLens(stage);
+        for(int step=11;step<=40;step++)for(int gx=0;gx<=24;gx++)for(int gy=0;gy<=24;gy++){float level=step/10f;Point at=new Point(stage.Left+(stage.Width-1)*gx/24,stage.Top+(stage.Height-1)*gy/24);if(!eye.Look(level,at)){bare="실패";continue;}
+          float left=-Native.Seen.M02/level,top=-Native.Seen.M12/level;if(left<stage.Left-.01f||top<stage.Top-.01f||left+stage.Width/level>stage.Right+.01f||top+stage.Height/level>stage.Bottom+.01f)bare=level+" "+at;
+          if(Math.Abs((at.X-left)*level-(at.X-stage.Left))>2*level||Math.Abs((at.Y-top)*level-(at.Y-stage.Top))>2*level)drift=level+" "+at;}}
+      Is("렌즈는 어느 배율 · 어느 자리에서도 모니터를 빈틈없이 덮는다",bare=="",bare);Is("마우스 밑의 점은 그대로 마우스 밑에 있다",drift=="",drift);
+      b.BringToFront();h.spot.BringToFront();h.Hold();h.Keep();Is("확대 · 집중 · 핀을 함께 써도 순서가 맞다",z(h.badge)<z(h.pointer)&&z(h.pointer)<z(h.spot)&&z(h.spot)<z(b)&&new[]{a,b,c}.All(pin=>z(pin)<z(lens)));
       Native.Stubborn=true;c.BringToFront();h.Hold();Native.Moves=0;for(int i=0;i<200;i++)h.Keep();Is("창이 말을 듣지 않아도 프레임마다 매달리지 않는다",Native.Moves<=6,""+Native.Moves);Native.Stubborn=false;
     }
   }

@@ -17,6 +17,9 @@ test('클릭 표시와 화살표는 맥과 윈도우가 같은 숫자로 그린�
     const left=numbers(a.slice(0,a.indexOf(']]'))),right=numbers(b.slice(0,b.indexOf('};')));
     assert.ok(left.length>=12);assert.deepEqual(left,right,mac);
   }
+  // 번호 자리는 이미지 편집기(hand.js)와도 같다
+  const badge=numbers(between(readFileSync('extension/lib/hand.js','utf8'),'BADGE = [',']').split('[')[1]);assert.deepEqual(badge,[76,99,25]);
+  assert.deepEqual(numbers(between(swift,'static let badge:[CGFloat]=[',']\n').split('=[')[1]),badge);assert.deepEqual(numbers(between(cs,'float[] Badge={','}').split('{')[1]),badge);
   assert.match(swift,/size\*0\.024/);assert.match(cs,/size\*\.024f/);
   assert.match(swift,/8\+width\*2\.6/);assert.match(cs,/8\+width\*2\.6f/);
   assert.match(swift,/strip = NSSize\(width:392,height:72\)/);assert.match(cs,/StripWide=392,StripTall=72/);
@@ -33,11 +36,17 @@ test('두 앱 모두 같은 글쇠로 도구를 고른다',()=>{
   assert.match(swift,/case 9: pin\.inkTap\(\.pick\)/);assert.ok(cs.includes('key==Keys.V)InkTap("pick")'));
 });
 
-test('포인터 원은 핀보다 위이고, 집중 모드에서도 숨지 않는다',()=>{
-  // 발표 화면 < 핀(+2) < 판서(+3) < 포인터 원(+4) < 도구 상자 · 조각 내기 덮개(+5)
+test('집중 모드 > 화면 조각 > 판서의 차례로 위에 보이고, 포인터 원은 그 위다',()=>{
+  // 사용자 결정(2026-12-26). 발표 화면 < 판서(+2) < 핀(+3) < 집중 덮개(+4) < 포인터 원(+5) < 도구 상자 · 조각 내기 덮개(+6)
   const level=name=>Number(new RegExp(`static var ${name}: NSWindow\\.Level \\{ NSWindow\\.Level\\(rawValue: NSWindow\\.Level\\.screenSaver\\.rawValue\\+(\\d)\\)`).exec(swift)[1]);
-  assert.deepEqual(['level','boardLevel','ringLevel','snipLevel'].map(level),[2,3,4,5]);
-  assert.match(swift,/level=Pin\.ringLevel/);
+  assert.deepEqual(['boardLevel','level','veilLevel','ringLevel','snipLevel'].map(level),[2,3,4,5,6]);
+  assert.match(swift,/level=Pin\.ringLevel/);assert.match(take('final class VeilWindow',swift),/level=Pin\.veilLevel/);
+  // 윈도우의 층: 판서 0 · 핀 1 · 덮개 2 · 원 3
+  const layer=take('int LayerOf(IntPtr window){');
+  for(const [form,at] of [['board',0],['spot',2],['pointer',3]])assert.match(layer,new RegExp(`${form}\\.Handle==window\\)return ${at};`));
+  assert.match(layer,/pin\.Handle==window\)return 1;/);
+  // 덮개는 자기 자신을 다시 찍으면 끝없이 어두워진다. 읽는 화면에서 빠졌는지 확인한 뒤에만 켠다.
+  assert.match(take('final class UnderFeed',swift),/guard must\.isSubset\(of:/);
   assert.doesNotMatch(take('final class LiveView: NSView',swift),/ringColor|pointerSize/,'발표 화면 안에 원을 그리면 핀 뒤로 숨는다');
   const update=take('void UpdateView(){');
   assert.doesNotMatch(update,/pointer\.Hide\(\)|RaisePins|BringToFront/,'집중 모드에서 원을 숨기거나 핀을 끌어올리지 않는다');
@@ -47,16 +56,54 @@ test('포인터 원은 핀보다 위이고, 집중 모드에서도 숨지 않는
 
 test('판서 도구 상자는 맥과 윈도우가 같은 도구 · 글 · 자리 · 그림을 쓴다',()=>{
   const mac=take('enum BoxKit {',swift),win=take('static class BoardKit {'),tools=between(take('enum Board {',swift),'static let tools: [(Mark.Kind,String,String)] = [','\n    static let prefix');
-  const kinds={pen:0,ellipse:1,line:2,mosaic:3,text:4,arrow:5,rect:6,stamp:7,eraser:8,marker:9,star:10,under:11,fade:12};
-  const list=[...tools.matchAll(/\(\.(\w+),"[^"]*","([^"]+)"\)/g)].map(m=>[kinds[m[1]],m[2]]);assert.equal(list.length,13);
+  const kinds={pen:0,ellipse:1,line:2,mosaic:3,text:4,arrow:5,rect:6,stamp:7,eraser:8,marker:9,star:10,under:11,fade:12,count:13};
+  const list=[...tools.matchAll(/\(\.(\w+),"[^"]*","([^"]+)"\)/g)].map(m=>[kinds[m[1]],m[2]]);assert.equal(list.length,14);
   const order=numbers(between(win,'Order={','}').slice(6)),hints=[...between(win,'Hints={','};').matchAll(/"([^"]+)"/g)].map(m=>m[1]);
   assert.deepEqual(list.map(x=>x[0]),order,'도구의 차례');for(const [kind,hint] of list)assert.equal(hints[kind],hint);
-  assert.deepEqual([...mac.matchAll(/case \.(undo|redo|clear|mouse|save|fix|close|pick)(?:\([^)]*\))?: return ([^\n]+)/g)].filter(m=>m[2].includes('"')&&!m[2].startsWith('[')).map(m=>[...m[2].matchAll(/"([^"]+)"/g)].map(q=>q[1])).flat().filter(text=>!win.includes('"'+text+'"')),[],'단추 이름');
+  assert.deepEqual([...mac.matchAll(/case \.(undo|redo|clear|mouse|wipe|save|fix|close|pick)(?:\([^)]*\))?: return ([^\n]+)/g)].filter(m=>m[2].includes('"')&&!m[2].startsWith('[')).map(m=>[...m[2].matchAll(/"([^"]+)"/g)].map(q=>q[1])).flat().filter(text=>!win.includes('"'+text.replaceAll('\\(key)','"+combo+"')+'"')),[],'단추 이름');
+  // 글쇠: 단축키는 오가고(Switch), 도크는 켜고 끈다(Toggle). 켤 때의 안내 글도 같다
+  assert.match(swift,/case 6,7: boardSwitch\(\)/);assert.match(swift,/case "board": boardAction\(\)/);assert.match(cs,/name=="board"\)SwitchBoard\(\)/);assert.match(cs,/case "board": ToggleBoard\(\)/);assert.match(cs,/Dispatch\(SwitchBoard\)/);
+  for(const text of [swift,cs])assert.ok(text.includes(': 마우스 ↔ 쓰기 · "+('));
+  // 짧은 글쇠(사용자 요청, 2026-12-26): 두 앱과 사이드바가 같은 것을 말하고, 판서를 켜고 끌 때만 얻고 돌려준다
+  const swap=swift.match(/static let swap=\["alt\+([A-Z])"/)[1];assert.equal(swap.charCodeAt(0),Number(cs.match(/SwapKeys=\{(0x\w+)/)[1]));assert.equal(swap,'A');
+  assert.match(readFileSync('extension/panel.js','utf8'),/boardSwap\|\|'alt\+A'/);assert.ok(!take('func moveBoard(',swift).includes('syncSwap')&&!take('func boardSwitch(',swift).includes('syncSwap'));
+  assert.equal(swift.match(/ syncSwap\(\)/g).length,3);assert.equal(cs.match(/SyncSwap\(\)/g).length,3);
+  for(const text of ['↶: 지난 판서','Esc: 끝내기','누르면 다시 씁니다 ('])assert.ok(swift.includes('"'+text)&&cs.includes('"'+text),text);
   for(const text of ['화면 위에 쓰기','흰 칠판','모눈 칠판','초록 칠판'])assert.ok(win.includes(`"${text}"`)&&swift.includes(`"${text}"`),text);
+  // 숨었을 때의 연필: 두 앱이 같은 꼭짓점 · 빛깔을 쓰고, 다있쌤 책갈피의 초록 · 연두로 돌아가지 않는다(사용자 보고: 구분이 안 된다)
+  const table=[...between(mac,'static let pencil: [(Int,[CGFloat])] = [','static let rim').matchAll(/\((0x\w{6}),\[([^\]]+)\]\)/g)];assert.equal(table.length,9);
+  assert.deepEqual(table.map(m=>m[1]),between(win,'PencilInk={','}').match(/0x\w{6}/g));
+  assert.deepEqual(table.map(m=>numbers(m[2])),[...between(win,'float[][] Pencil={','};').matchAll(/new float\[\]\{([^}]*)\}/g)].map(m=>numbers(m[1].replace(/f/g,''))));
+  assert.deepEqual(numbers(between(mac,'static let rim: [CGFloat] = [',']\n').split('= [')[1]),numbers(between(win,'float[] Rim={','}').split('{')[1].replace(/f/g,'')));
+  for(const name of ['navy','night','sun','paper','milk','scrawl'])assert.equal(mac.match(new RegExp(name+'=(0x\\w{6})'))[1],win.match(new RegExp(name[0].toUpperCase()+name.slice(1)+'=(0x\\w{6})'))[1],name);
+  // 넓은 단추 둘의 글 · 쉬는 연필의 빛깔 · 자리 셈
+  for(const word of ['마우스','다시 쓰기','지우고 마우스','새로 쓰기'])assert.ok(between(mac,'static func label(','\n').includes(`"${word}"`)&&between(win,'string Label(','\n').includes(`"${word}"`),word);
+  // 머리와 접힌 연필은 누르면 할 일이 아니라 지금 상태를 적는다(사용자 요청, 2026-12-26). 맥의 다시 그리기 신호는 켠 값을 되읽지 않는다(27.2 에서 늘 거짓)
+  assert.match(mac,/static func mode\(writing: Bool\) -> String \{ writing \? "판서" : "마우스" \}/);assert.match(win,/string Mode\(bool writing\)\{return writing\?"판서":"마우스";\}/);
+  assert.equal(swift.match(/BoxKit\.mode\(writing:board\.writing\)/g).length,2);assert.equal(cs.match(/BoardKit\.Mode\(board\.Writing\)/g).length,2);
+  assert.doesNotMatch(swift,/needsDisplay: Bool \{ didSet/);assert.match(swift,/if newValue \{ board\?\.kit\?\.face\.needsDisplay=true \}/);
+  assert.deepEqual(between(mac,'faded: [Int] = [','\n').match(/0x\w{6}/g),between(win,'Faded={','}').match(/0x\w{6}/g));
+  assert.match(mac,/room-99\)\/rows\(more\)/);assert.match(win,/room-99\)\/Rows\(more\)/);assert.match(mac,/34\*rows\(more\)\+99/);assert.match(win,/34\*Rows\(more\)\+99/);assert.match(mac,/more \? 15 : 14/);assert.match(win,/more\?15:14/);
+  // ‘다른 모니터’: 이름 · 안내 · 하는 일이 같다
+  assert.match(mac,/\.screen \? "다른 모니터"/);assert.match(win,/act=="screen"\?"다른 모니터"/);assert.equal(mac.match(/case \.screen: return "([^"]+)"/)[1],win.match(/act=="screen"\)return "([^"]+)"/)[1]);
+  assert.match(mac,/thin: CGFloat = 22/);assert.match(win,/Thin=22/);
+  assert.doesNotMatch(take('final class BoxView: NSView {',swift),/Pin\.lime|Pin\.deep/);assert.doesNotMatch(take('sealed class BoxForm:Form {'),/Lime|23,59,54/);
   // 그림의 꼭짓점
   for(const [a,b] of [['marker','t9'],['under','t11'],['fade','t12']])assert.deepEqual(numbers(between(mac,`case .tool(.${a}): return`,']\n')),art(win,b),a);
   for(const a of ['ground','mouse','save','fix'])assert.deepEqual(numbers(between(mac,`case .${a}: return [(`,'\n')),art(win,a),a);
   assert.deepEqual(numbers(between(take('enum Board {',swift),'static let hefts: [(CGFloat,CGFloat)] = [(3,','\n').split('=')[1]),numbers(between(win,'Hefts={','};').slice(6)));
+  // 확대 줄의 자리 · 글, 그리고 확대의 자리 셈
+  assert.deepEqual(numbers(between(mac,'x:[6,28,56]',',height').replace('y:y+1','')),numbers([...win.matchAll(/new float\[\]\{(6,28,56|21,27,22)\}/g)].map(m=>m[1]).join(',')));
+  assert.match(mac,/zooms: \[BoxHit\] = \[\.smaller,\.actual,\.larger\]/);assert.match(win,/Zooms=\{"smaller","actual","larger"\}/);
+  assert.equal(mac.match(/slate = "([^"]+)"/)[1],win.match(/Slate="([^"]+)"/)[1]);
+  for(const act of ['smaller','actual','larger'])assert.equal(mac.match(new RegExp('case \\.'+act+': return slated \\? slate : "([^"]+)"'))[1].replace('⌃⌥','Ctrl + Alt'),win.match(new RegExp('act=="'+act+'"\\)return "([^"]+)"'))[1],act);
+  const near=text=>text.replace(/CGFloat|float|Math\.|static|func|public|return|Double|\(double\)|[\s;_]/g,'').toLowerCase();
+  const loupe=take('enum Loupe {',swift),glass=take('static class Loupe {');
+  for(const line of ['level*2+','level*2-'])assert.ok(near(loupe).includes(line)&&near(glass).includes(line),line);
+  assert.ok(near(loupe).includes('corner(held,from)+mouse/from-mouse/to))/(1-1/to)')&&near(glass).includes('corner(held,from)+mouse/from-mouse/to))/(1-1/to)'));
+  assert.match(loupe,/most: CGFloat = 4/);assert.match(glass,/Most=4/);
+  // 판서로 켠 확대는 ‘발표 중’ 으로 알리지 않는다
+  assert.match(swift,/"presenting":active && !quiet/);assert.match(cs,/presenting=active&&!quiet/);
   assert.match(swift,/hold = 1\.2, fade = 0\.6/);assert.match(win,/Hold=1\.2,Fade=0\.6/);
   assert.match(swift,/w\*2\+10|width\*2\+10/);assert.match(cs,/width\*2\+10/);assert.match(swift,/size\*0\.7/);assert.match(cs,/size\*\.7f/);
 });
@@ -77,12 +124,15 @@ test('화면을 찍는 동안 단축키가 또 눌려도 덮개를 두 벌 만�
 const dotnet=[process.env.DOTNET,join(homedir(),'.dotnet','dotnet'),'/usr/local/share/dotnet/dotnet','/usr/local/bin/dotnet'].find(p=>p&&existsSync(p));
 test('윈도우 핀 그리기를 가짜 창 위에서 돌린다(실제 C# 코드)',{skip:dotnet?false:'dotnet 이 없어 건너뜀'},()=>{
   const from=cs.indexOf('  partial class PinForm:Form {'),to=cs.indexOf('  sealed class SnipForm:Form {');
-  const pin=cs.slice(from,to);
-  const order=['IntPtr[] OverlayWindows(bool withLenses){','int LayerOf(IntPtr window){','void Stacked(out List<IntPtr> windows,out List<int> layers){','IntPtr RaiseOurs(){','void KeepOrder(){','void TuckLens(ZoomLens lens,IntPtr lowest){','void TuckLenses(){'].map(sig=>take(sig)).join('\n');
+  const pin=cs.slice(from,to)+take('  sealed class SnipForm:Form {')+'\n';
+  const order=['IntPtr[] OverlayWindows(bool withLenses){','int LayerOf(IntPtr window){','void Stacked(out List<IntPtr> windows,out List<int> layers){','IntPtr RaiseOurs(){','void KeepOrder(){','void TuckLens(ZoomLens lens,IntPtr lowest){','void TuckLenses(){'].map(sig=>take(sig)).join('\n')+'\n'+cs.match(/const uint Quietly=0x\w+;/)[0];
+  const zoom=['void StartTimer(){','void Promote(){','bool StartQuiet(){','public float LevelOf(Rectangle stage){','public void BoardWheel(int delta){','public void BoardZoom(float wanted,bool aim){','public void Grip(Point at){','public void BoardLeaving(){','void SyncBoard(){','void Wheel(short delta,bool shift){','float LevelAt(Screen where){','bool AnyZoom(){','void SetLevel(Screen where,float level,Point cursor){','void ShowLens(ZoomLens lens){','void ClearZooms(){','void SyncLensLeave(){','void EscapeKey(){','void UpdateView(){','void Stop(){'].map(sig=>take(sig)).join('\n');
   const run=readFileSync('tests/fixtures/pin-ink.cs','utf8')
     .replace('/*KIT*/',[take('sealed class Mark {'),take('static class InkShape {'),take('static class InkKit {'),take('static class InkPaint {')].join('\n'))
     .replace('/*PIN*/',()=>pin).replace('/*GLASS*/',()=>take('sealed class Glass:IDisposable {'))
-    .replace('/*HOST*/',()=>cs.slice(cs.indexOf('    PinForm.BoardForm board;'),cs.indexOf('    static float ScaleOf(Point at){')).replace('PinForm.BoardForm board;PinForm.BoardForm.Kept boardKept','public PinForm.BoardForm board;public PinForm.BoardForm.Kept boardKept').replace('void OpenBoard()','public void OpenBoard()')).replace('/*ORDER*/',()=>'long orderAgain=0;\n'+order);
+    .replace('/*LOOK*/',()=>take('public Point Corner {')+'\n'+take('public bool Look(float level,Point cursor){'))
+    .replace('/*ZOOM*/',()=>zoom).replace('/*WHEEL*/',()=>['PinForm.BoardForm RestingBoard {','public void SyncWheelHook(){','IntPtr WheelHook(int code,IntPtr message,IntPtr data){','bool boardHeld=false;      //','IntPtr KeyHook(int code,IntPtr message,IntPtr data){'].map(sig=>sig.startsWith('bool board')?'bool boardHeld=false;':take(sig)).join('\n'))
+    .replace('/*HOST*/',()=>cs.slice(cs.indexOf('    PinForm.BoardForm board;'),cs.indexOf('    static float ScaleOf(Point at){')).replace('PinForm.BoardForm board;List<PinForm.BoardForm.Kept> boardLeft','public PinForm.BoardForm board;public List<PinForm.BoardForm.Kept> boardLeft').replace('void OpenBoard()','public void OpenBoard()')).replace('/*ORDER*/',()=>'long orderAgain=0;\n'+order);
   const dir=mkdtempSync(join(tmpdir(),'pin-ink-'));
   try{
     writeFileSync(join(dir,'run.cs'),run);writeFileSync(join(dir,'board.cs'),readFileSync('tests/fixtures/board.cs','utf8'));

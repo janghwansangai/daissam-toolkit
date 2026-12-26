@@ -195,6 +195,13 @@ footer{flex-wrap:wrap;row-gap:4px}.report-link{margin-left:auto;background:none;
 .report-box{margin:22px 0 4px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:#fbfcf7}.report-box .hint{margin:4px 0 0}
 /* 머리줄의 자동 숨김 토글(v0.45.0) */
 header #owner{max-width:40%}
+/* 모니터가 두 대 이상일 때만 보인다(side-away). side-back 은 다른 모니터로 띄운 창에서만. 좁으면 그림만 남긴다. */
+header .head-btn{flex:none;display:inline-flex;align-items:center;gap:4px;padding:3px 8px 3px 6px;border:1px solid var(--line);border-radius:999px;background:#fff;color:var(--ink);font-size:0.7857rem;font-weight:var(--w-semi);white-space:nowrap}
+header .head-btn:hover{background:var(--lime);border-color:#c5d6b8}
+header .head-btn svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;display:block}
+header .head-btn+.head-btn,header .head-btn+.auto-hide{margin-left:0}
+html.away header .auto-hide{display:none}
+@media(max-width:399px){#side-away span{display:none}#side-away{padding:4px 6px}}
 header .auto-hide{flex:none;display:inline-flex;align-items:center;gap:5px;margin-left:6px;padding:3px 8px 3px 5px;border:1px solid var(--line);border-radius:999px;background:#fff;font-size:0.7857rem;color:#7d8877;white-space:nowrap;cursor:pointer;user-select:none}
 header .auto-hide input{position:absolute;opacity:0;width:1px;height:1px;margin:0;padding:0;pointer-events:none}
 .auto-hide-sw{flex:none;width:24px;height:14px;border-radius:7px;background:#d5dccb;position:relative;transition:background .15s}

@@ -52,6 +52,30 @@ export function hotFromEvent(event) {
   if (event.metaKey) mods.push('cmd');
   return mods.concat(main).join('+');
 }
+// 판서의 단축키. 사용자가 같은 조합을 다른 기능에 주었으면 앱이 비켜 간다 — 두 앱(Keys.read · Keys2.Read)과 같은 셈이다.
+export function boardCombo(set) {
+  const used = HOT_ORDER.map(action => hotNorm((set || {})[action]));
+  return ['ctrl+alt+W', 'ctrl+alt+shift+W', 'ctrl+alt+Q'].find(combo => !used.includes(combo));
+}
+// 도크 · 책갈피의 설명에 붙일 단축키. 사용자가 바꾼 조합과 Chrome 에서 정한 글쇠를 이 컴퓨터의 표기로 준다.
+// 글쇠가 없는 단추(정하지 않은 캡처 따위)는 빠진다 — 설명에 ‘없음’ 을 늘어놓지 않는다.
+export function dockKeys(os, set, commands = []) {
+  const hot = hotClean(set), show = action => hotShow(hot[action], os);
+  const made = {start: show('present'), stop: show('present') + ' · Esc', focus: show('focus'), snip: show('snip'),
+    clip: show('clip'), through: show('unlock'), pins: show('clear')};
+  const board = boardCombo(hot);
+  if (board) made.board = hotShow(board, os);
+  for (const [key, name] of [['area', 'capture-area'], ['full', 'capture-full'], ['lock', 'lock-profile-key']]) {
+    const shortcut = commands.find(one => one?.name === name)?.shortcut;
+    if (shortcut) made[key] = shortcut;
+  }
+  return made;
+}
+export async function shownKeys() {
+  const os = /Mac/i.test(navigator.userAgent) ? 'mac' : 'win';
+  const [{hotkeys}, commands] = await Promise.all([chrome.storage.sync.get('hotkeys'), chrome.commands.getAll()]);
+  return dockKeys(os, hotkeys?.[os], commands);
+}
 export function hotText(set) { return HOT_ORDER.map(action => action + '=' + hotNorm(set[action])).join(';'); }
 // 못 읽는 값은 기본 조합으로 되돌린다. 단축키가 하나도 없는 상태로 남지 않게 한다.
 export function hotClean(set) {

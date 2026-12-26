@@ -22,6 +22,15 @@ const isWeb = tab => /^https?:/i.test(tab?.url || '');
 export async function targetTab({strict = false} = {}) {
   let [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true, windowType: 'normal'});
   if (strict) {
+    // 다른 모니터로 띄운 사이드바에서 누르면 그 창이 앞이다. 거기서 말하는 ‘이 탭’ 은 바로 전에 보던 브라우저 창의 탭이다.
+    if (!tab) {
+      const [front] = await chrome.tabs.query({active: true, lastFocusedWindow: true});
+      if ((front?.url || '').startsWith(chrome.runtime.getURL('panel.html?away'))) {
+        const {lastNormalWindow} = await chrome.storage.session.get('lastNormalWindow');
+        const normals = await chrome.tabs.query({active: true, windowType: 'normal'});
+        tab = normals.find(one => one.windowId === lastNormalWindow) || (normals.length === 1 ? normals[0] : undefined);
+      }
+    }
     if (!tab) throw new Error('브라우저 창을 찾지 못했습니다.');
     if (isWeb(tab)) return tab;
     // 앞에 있는 것이 우리 확장 페이지(편집기·설정 탭 등)면 사용자가 말하는 '이 탭' 이 아니다.
@@ -40,10 +49,16 @@ export async function targetTab({strict = false} = {}) {
   // 실제로 찍어 보고(canGrab) 막히면 다른 길(화면 고르기 · 발표 도우미)로 간다.
   // 다른 창에서 찾는 것은 앞에 있는 창이 따로 띄운 도크(팝업)라 보통 창의 탭이 잡히지 않을 때뿐이다.
   if (!tab) {
+    // 앱처럼 연 창(설치한 웹앱) · 사이트가 띄운 작은 창이 앞이면 그것이 '지금 보고 있는 창' 이다. 예전에는 보통 창만 보아
+    // 뒤에 있던 다른 창을 찍었다(실측). 우리가 띄운 작은 창(도크 · 시계 · 녹화)은 웹페이지가 아니라 여기 걸리지 않는다.
+    const [front] = await chrome.tabs.query({active: true, lastFocusedWindow: true});
+    if (isWeb(front)) return front;
     const normals = await chrome.tabs.query({active: true, windowType: 'normal'});
-    let last = 0;
-    try { last = (await chrome.storage.session.get('lastNormalWindow')).lastNormalWindow || 0; } catch {}
-    tab = normals.find(one => one.windowId === last) || normals[normals.length - 1];
+    const others = (await chrome.tabs.query({active: true})).filter(one => isWeb(one) && !normals.some(n => n.id === one.id));
+    let seen = {};
+    try { seen = await chrome.storage.session.get(['lastWebWindow', 'lastNormalWindow']); } catch {}
+    tab = [...normals, ...others].find(one => one.windowId === seen.lastWebWindow)
+      || normals.find(one => one.windowId === seen.lastNormalWindow) || normals[normals.length - 1] || others[others.length - 1];
   }
   if (!tab) throw new Error('캡처할 탭을 찾지 못했습니다. 브라우저 창을 하나 열어 두고 다시 해 주세요.');
   // 앞에 있는 것이 우리 편집기 같은 확장 페이지면 같은 창에서 가장 최근에 보던 웹페이지를 찍는다.
@@ -258,7 +273,7 @@ export async function shootFull(tab, options, progress = () => {}) {
 // 가려진 탭은 Chrome 이 예전 화면을 주므로 앞으로 가져온 뒤 한 숨 기다린다.
 async function bringUp(tab) {
   try {
-    const win = await chrome.windows.get(tab.windowId);
+    const win = await chrome.windows.get(tab.windowId, {windowTypes: ['normal', 'popup', 'app']});
     if (win.focused && win.state !== 'minimized') return;
     await chrome.windows.update(tab.windowId, {focused: true, ...(win.state === 'minimized' ? {state: 'normal'} : {})});
     await sleep(340);

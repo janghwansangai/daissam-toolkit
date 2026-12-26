@@ -17,7 +17,7 @@ let failed = 0;
 const ok = (name, cond, detail = '') => { console.log((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : '  ← ' + JSON.stringify(detail).slice(0, 300))); if (!cond) failed++; };
 const server = http.createServer((q, r) => { r.setHeader('content-type', 'text/html; charset=utf-8'); r.end('<!doctype html><title>시험 페이지</title><body style="margin:0;background:#fff;height:3000px"><p>시험 페이지</p></body>'); }).listen(0);
 const WEB = `http://127.0.0.1:${server.address().port}/`;
-const C = new Chrome({ext: EXT, profile: path.join(root, 'p'), port: 9645, downloads: path.join(root, 'dl'), args: ['--window-size=1280,900']});
+const C = new Chrome({ext: EXT, profile: path.join(root, 'p'), port: Number(process.env.E2E_PORT) || 9645, downloads: path.join(root, 'dl'), args: ['--window-size=1280,900']});
 await C.start();
 const p = await C.open(PANEL, {width: 400, height: 900});
 await p.waitFor(p.visible('#gate-guest'), 15000, '처음 화면');
@@ -214,17 +214,38 @@ const setSpot = async spot => { await p.eval(`chrome.storage.local.set({sideTabS
 const hostAt = (x, y) => web.eval(`document.elementFromPoint(${x},${y})?.hasAttribute?.('data-dais-sidetab')===true`);
 const dockInfo = () => web.eval(`(()=>{const h=document.querySelector('[data-dais-sidetab]');return {side:h.getAttribute('data-side'),btn:Number(h.getAttribute('data-btn'))};})()`);
 const hoverHead = async b => { await mouse(web, 'mouseMoved', 200, 300); await sleep(450); await mouse(web, 'mouseMoved', b.vw - 6, b.mid); await sleep(350); return dockInfo(); };
-// 단추 차례(게스트라 잠금 없음): 시작 정지 집중 조각 통과 핀 | 영역 전체 | 띄우기 설정
+// 단추 차례(게스트라 잠금 없음): 시작 정지 집중 판서 조각 통과 핀 | 영역 전체 | 띄우기 설정 — 판서는 v0.48.0
 const dockY = (b, size, at, seps) => b.top + 84 + 4 + size * at + 9 * seps + size / 2;
 const pressDock = async (b, size, at, seps) => { const y = dockY(b, size, at, seps), x = b.vw - 22; await mouse(web, 'mouseMoved', x, y); await sleep(200); await mouse(web, 'mousePressed', x, y); await mouse(web, 'mouseReleased', x, y); };
 await mouse(web, 'mouseMoved', 200, 300); await sleep(300);
+// 127 은 헤드리스에서도 꽂힌 진짜 모니터를 본다. 두 대면 ‘다른 모니터’ 단추가 하나 더 있다.
+const far = await web.eval('screen.isExtended===true') ? 1 : 0;
 let low = await setSpot(.08);
 ok('(세로 도크) 올리기 전에는 아래쪽에 단추가 없다', await hostAt(low.vw - 22, low.top + 84 + 30) === false);
 let dock = await hoverHead(low);
 ok('(세로 도크) 올리면 책갈피 아래로 펼쳐진다', dock.side === 'below' && dock.btn >= 24 && dock.btn <= 38, dock);
 ok('(세로 도크) 펼쳐도 마우스가 있던 자리는 책갈피 머리다', (await tabBox(web)).top === low.top && await hostAt(low.vw - 6, low.mid), await tabBox(web));
-ok('(세로 도크) 단추 줄이 화면 안에 다 들어온다', dockY(low, dock.btn, 9, 2) + dock.btn / 2 <= low.vh, {low, dock});
-ok('(세로 도크) 단추 자리를 마우스가 받는다', await hostAt(low.vw - 22, dockY(low, dock.btn, 0, 0)) && await hostAt(low.vw - 22, dockY(low, dock.btn, 9, 2)));
+ok('(세로 도크) 단추 줄이 화면 안에 다 들어온다', dockY(low, dock.btn, 10 + far, 2) + dock.btn / 2 <= low.vh, {low, dock});
+ok('(세로 도크) 단추 자리를 마우스가 받는다', await hostAt(low.vw - 22, dockY(low, dock.btn, 0, 0)) && await hostAt(low.vw - 22, dockY(low, dock.btn, 10 + far, 2)));
+// 설명의 단축키(v0.48.1). 닫힌 그림자 안이라 페이지에서는 못 읽고, 브라우저의 문서 나무에서 바로 읽는다.
+const tipText = async () => {
+  const {root} = await web.cmd('DOM.getDocument', {depth: -1, pierce: true}), words = node => node.nodeType === 3 ? node.nodeValue : (node.children || []).map(words).join(' ');
+  const find = node => (node.attributes || []).join('=') === 'class=tip' || (node.attributes || []).join('=').startsWith('class=tip=') ? node : [...(node.shadowRoots || []), ...(node.children || [])].reduce((got, child) => got || find(child), null);
+  return words(find(root) || {children: []});
+};
+const mac = process.platform === 'darwin', keyed = letter => (mac ? '⌃⌥' : 'Ctrl+Alt+') + letter;
+const tipAt = async (at, seps) => { await mouse(web, 'mouseMoved', low.vw - 22, dockY(low, dock.btn, at, seps)); await sleep(150); return tipText(); };
+const said = []; for (const [at, seps] of [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0], [5, 0], [6, 0], [7, 1], [8, 1], [9, 2], [10 + far, 2]]) said.push(await tipAt(at, seps));
+ok('(세로 도크) 설명마다 이 컴퓨터의 단축키가 붙는다 · 정하지 않은 것은 설명만', JSON.stringify(said) === JSON.stringify(['발표 시작 ' + keyed('P'), '발표 종료 ' + keyed('P') + ' · Esc', '집중 모드 켜기 · 끄기 ' + keyed('F'), '화면에 판서하기 켜기 · 끄기 ' + keyed('W'), '화면 조각 잘라 붙이기 ' + keyed('S'), '핀 클릭 통과 켜기 · 끄기 ' + keyed('T'), '핀 모두 닫기 ' + keyed('D'), '선택 영역 캡처 · 캡처 탭 설정대로', '스크롤 캡처 · 캡처 탭 설정대로', '도크만 따로 띄우기', '프로필 설정']), said);
+if (process.argv[2]) { await tipAt(3, 0); fs.writeFileSync(path.join(process.argv[2], 'tip.png'), Buffer.from((await web.cmd('Page.captureScreenshot', {format: 'png', clip: {x: low.vw - 420, y: low.top - 10, width: 420, height: 420, scale: 2}})).data, 'base64')); }
+await p.eval(`chrome.storage.sync.set({hotkeys:{mac:{focus:'ctrl+shift+G'},win:{focus:'ctrl+shift+G'}}})`); await sleep(400);
+const swapped = await tipAt(2, 0); ok('(세로 도크) 단축키를 바꾸면 설명도 곧바로 바뀐다', swapped === '집중 모드 켜기 · 끄기 ' + (mac ? '⌃⇧G' : 'Ctrl+Shift+G'), swapped);
+await p.eval(`chrome.storage.sync.remove('hotkeys')`); await sleep(300);
+// 사이드바 도크 · 따로 띄운 도크도 같은 글쇠를 말한다.
+await p.eval(`document.getElementById('dock-board').dispatchEvent(new MouseEvent('mouseenter'))`); await sleep(200);
+const dockSaid = await p.eval(`document.getElementById('dock-tip').textContent`); ok('(도크) 사이드바 도크의 설명에도 이 컴퓨터의 단축키', dockSaid === '화면에 판서하기 켜기 · 끄기 · ' + keyed('W'), dockSaid);
+await p.eval(`document.getElementById('dock-board').dispatchEvent(new MouseEvent('mouseleave'))`);
+await mouse(web, 'mouseMoved', low.vw - 6, low.mid); await sleep(200);
 await sleep(500);
 ok('(세로 도크) 펼치기만 해서는 사이드바가 열리지 않는다', await panels() === 0);
 const beforeLeave = await hostAt(low.vw - 22, dockY(low, dock.btn, 2, 0));
@@ -234,13 +255,18 @@ ok('(세로 도크) 마우스가 나가면 접힌다', beforeLeave && await host
 await hoverHead(low); await pressDock(low, dock.btn, 0, 0); await sleep(900);
 ok('(세로 도크) 앱 없이 발표 시작을 눌러도 책갈피가 그대로다', (await tabBox(web)).shown === true && await panels() === 0);
 // 도크만 띄우기
-await hoverHead(low); await pressDock(low, dock.btn, 8, 2);
+await hoverHead(low); await pressDock(low, dock.btn, 9, 2);
 let popup; for (let i = 0; i < 30 && !popup; i++) { popup = (await C.send('Target.getTargets')).targetInfos.find(t => t.url === ORIGIN + '/dock.html'); if (!popup) await sleep(150); }
 ok('(세로 도크) 도크만 띄우기가 작은 창을 연다', !!popup);
+if (popup) {
+  const {sessionId} = await C.send('Target.attachToTarget', {targetId: popup.targetId, flatten: true}), small = new Page(C, sessionId, popup.targetId); await small.cmd('Runtime.enable'); await sleep(500);
+  const titles = await small.eval(`['d-snip','d-clip','d-close'].map(id=>document.getElementById(id).title)`);
+  ok('(도크) 따로 띄운 도크의 풍선말에도 단축키', JSON.stringify(titles) === JSON.stringify(['화면 조각 잘라 붙이기 · ' + keyed('S'), '클립보드를 화면에 붙이기 · ' + keyed('V'), '도크 창 닫기']), titles);
+}
 if (popup) await C.send('Target.closeTarget', {targetId: popup.targetId});
 await C.send('Target.activateTarget', {targetId: web.targetId}); await sleep(400);
 // 설정
-await hoverHead(low); await pressDock(low, dock.btn, 9, 2);
+await hoverHead(low); await pressDock(low, dock.btn, 10 + far, 2);
 ok('(세로 도크) 설정을 누르면 사이드바가 열린다', await waitPanels(1), await panels());
 sp = await side(); await sp.waitFor(sp.visible('#workspace'), 15000);
 const SETTINGS_SHOWN = `document.getElementById('settings').hidden===false`;
@@ -259,7 +285,7 @@ ok('(자동 숨김 캡처) 고르는 동안 책갈피는 보이지 않는다', a
 await escape();
 ok('(자동 숨김 캡처) Esc 로 그만두면 책갈피가 돌아오고 사이드바는 닫힌 채다', (await waitTab(web, true, 6000)).shown === true && await panels() === 0, await pickState());
 // 세로 도크의 선택 영역
-await hoverHead(low); await pressDock(low, dock.btn, 6, 1);
+await hoverHead(low); await pressDock(low, dock.btn, 7, 1);
 seenPick = await pickSeen(); at = await pickState();
 ok('(세로 도크) 선택 영역 단추로 고르기가 시작되고 책갈피는 숨는다', seenPick && at.tab === false && at.panels === 0, at);
 await escape();
@@ -267,7 +293,7 @@ ok('(세로 도크) 그만두면 책갈피가 돌아온다', (await waitTab(web,
 // v0.46.2 세로 도크의 스크롤 캡처도 ‘캡처 후’ 설정(기본: 편집기에서 꾸미기)대로 — 예전에는 늘 저장 + 복사였다.
 {
   const open = (await C.send('Target.getTargets')).targetInfos.filter(t => t.url.startsWith(ORIGIN + '/capture.html')).map(t => t.targetId);
-  await hoverHead(low); await pressDock(low, dock.btn, 7, 1);
+  await hoverHead(low); await pressDock(low, dock.btn, 8, 1);
   let ed; for (let i = 0; i < 100 && !ed; i++) { ed = (await C.send('Target.getTargets')).targetInfos.find(t => t.url.startsWith(ORIGIN + '/capture.html#') && !open.includes(t.targetId)); if (!ed) await sleep(150); }
   ok('(세로 도크) 스크롤 캡처는 캡처 탭 설정대로 꾸미기 화면으로 열린다', !!ed && !/#new|why=/.test(ed.url), ed?.url);   // why= 는 저장 실패로 대신 연 것
   if (ed) await C.send('Target.closeTarget', {targetId: ed.targetId});

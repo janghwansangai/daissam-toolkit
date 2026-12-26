@@ -45,6 +45,7 @@ namespace BrowserSheriff {
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr window,int message,int wParam,int lParam);
     [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr window,int id,uint mods,uint key);
     [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr window,int id);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
     [DllImport("kernel32.dll",CharSet=CharSet.Auto)] public static extern IntPtr GetModuleHandle(string name);
@@ -128,6 +129,8 @@ namespace BrowserSheriff {
     }
   }
   sealed class PointerWindow:Form {
+    // WM_DPICHANGED: 배율이 다른 모니터로 건너가도 크기는 우리가 정한다. 그냥 두면 창만 커지거나 줄어 모양(Region) · 그림과 어긋난다.
+    protected override void WndProc(ref Message m){if(m.Msg==0x02E0)return;base.WndProc(ref m);}
     // 렌즈(ZoomLens)는 이 창을 빼고 확대하고 이 창은 렌즈 위에 있으므로, 포인터는 배율과 상관없이 늘 같은 크기다.
     // 예전에는 TransparencyKey 로 분홍색을 투명하게 만들었다. 그 방식은 화면 합성에 기대는데,
     // VMware 같은 가상 디스플레이 드라이버에서는 합성이 빠져 분홍색이 그대로 칠해진다. 그래서
@@ -194,6 +197,8 @@ namespace BrowserSheriff {
   // 배율 하나를 걸어 다른 모니터까지 함께 커졌고, ZoomIt 주석대로 UIAccess 없이는 일부 입력이 엉뚱한 곳으로 간다.
   // 창 방식에서는 실제 창은 제자리이고 그림만 커지므로 클릭은 커서 밑의 진짜 창으로 그대로 내려간다.
   sealed class ZoomLens:Form {
+    // WM_DPICHANGED (PointerWindow 의 설명)
+    protected override void WndProc(ref Message m){if(m.Msg==0x02E0)return;base.WndProc(ref m);}
     public Rectangle Area {get;}
     public float Level=1;
     IntPtr lens=IntPtr.Zero;
@@ -203,6 +208,7 @@ namespace BrowserSheriff {
       Bounds=area;BackColor=Color.Black;SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.UserPaint|ControlStyles.Opaque,true);
     }
     public bool Ready {get{return lens!=IntPtr.Zero;}}
+    public Point Corner {get{return new Point(shownX-Area.X,shownY-Area.Y);}}      // 지금 보이는 네모의 왼쪽 위(모니터 안의 자리)
     protected override bool ShowWithoutActivation {get{return true;}}
     // WS_EX_TRANSPARENT|WS_EX_LAYERED|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW — 클릭 · 휠은 아래 창으로 지나간다.
     protected override CreateParams CreateParams {get{CreateParams p=base.CreateParams;p.ExStyle|=0x00000020|0x00080000|0x08000000|0x80;return p;}}
@@ -240,6 +246,8 @@ namespace BrowserSheriff {
     public void LeaveOut(IntPtr[] windows){if(lens!=IntPtr.Zero)Native.MagSetWindowFilterList(lens,0,windows.Length,windows);}
   }
   sealed class SpotlightWindow:Form {
+    // WM_DPICHANGED (PointerWindow 의 설명)
+    protected override void WndProc(ref Message m){if(m.Msg==0x02E0)return;base.WndProc(ref m);}
     // 확대 렌즈 위에 놓이는 덮개다. 원 밖을 어둡게 해서 집중시킨다.
     Rectangle hole=Rectangle.Empty;
     public SpotlightWindow(Rectangle screen,double dim){
@@ -268,7 +276,8 @@ namespace BrowserSheriff {
   // 조각 위에 그리기. 표시는 그림 좌표로 담는다. 그래야 핀을 키우거나 줄여도 같은 자리에 남고,
   // 굽기(Flatten)할 때 그대로 그려 넣을 수 있다.
   sealed class Mark {
-    public int Kind;                    // 0 펜, 1 원, 2 선, 3 모자이크, 4 글자, 5 화살표, 6 사각형, 7 클릭 표시, 9 형광펜, 10 중요 표시. 도구로만 쓰는 것: 8 지우개, 11 밑줄(선이 된다), 12 사라지는 펜
+    public int Kind;                    // 0 펜, 1 원, 2 선, 3 모자이크, 4 글자, 5 화살표, 6 사각형, 7 클릭 표시, 9 형광펜, 10 중요 표시. 도구로만 쓰는 것: 8 지우개, 11 밑줄(선이 된다), 12 사라지는 펜, 13 번호 클릭(N 이 붙은 7 이 된다)
+    public int N;                       // 번호 클릭 표시의 번호. 0 이면 번호가 없다
     public List<PointF> Points=new List<PointF>();
     public PointF From,To;
     public Color Ink=Color.Red;
@@ -287,13 +296,13 @@ namespace BrowserSheriff {
     // 되돌리기에 담긴 것과 나눠 쓰는 표시는 고치기 전에 베껴 쓴다.
     public Mark Copy(){
       return new Mark{Kind=Kind,Points=new List<PointF>(Points),From=From,To=To,Ink=Ink,
-                      Tints=new List<Color>(Tints),Width=Width,Size=Size,Text=Text,Tile=Tile,Shut=Shut};
+                      Tints=new List<Color>(Tints),Width=Width,Size=Size,Text=Text,Tile=Tile,Shut=Shut,N=N};
     }
     static bool Near(PointF a,PointF b){return Math.Abs(a.X-b.X)<.5f&&Math.Abs(a.Y-b.Y)<.5f;}
     // 되돌리기에서 ‘바뀐 것이 없는 걸음’을 가려낸다. 글상자는 자리를 화면 좌표로 갔다 오며 조금 어긋난다.
     public bool Same(Mark other){
       if(ReferenceEquals(this,other))return true;
-      if(Kind!=other.Kind||Text!=other.Text||Ink.ToArgb()!=other.Ink.ToArgb()
+      if(Kind!=other.Kind||N!=other.N||Text!=other.Text||Ink.ToArgb()!=other.Ink.ToArgb()
          ||Math.Abs(Width-other.Width)>=.01f||Math.Abs(Size-other.Size)>=.01f
          ||!Near(From,other.From)||!Near(To,other.To)
          ||Points.Count!=other.Points.Count||Tints.Count!=other.Tints.Count)return false;
@@ -339,7 +348,11 @@ namespace BrowserSheriff {
     public static readonly float[][] Rays={new float[]{23,34,9,34},new float[]{28,22,18,12},new float[]{40,17,40,3},new float[]{52,22,62,12},new float[]{57,34,71,34}};
     // 글자 크기 한 칸이 손 그림 100 단위의 몇 배인지. 굵기 단추 셋이 36 · 58 · 96 폭이 된다.
     public static float Grain(float size){return size*.024f;}
-    public static RectangleF StampBox(PointF at,float size){float k=Grain(size);return new RectangleF(at.X-34*k,at.Y-34*k,82*k,118*k);}
+    // 번호가 앉는 자리(가운데 가로 · 세로 · 반지름): 손등 오른쪽 아래. 누르는 자리(손끝)를 가리지 않는다. 이미지 편집기(hand.js)와 같다.
+    public static readonly float[] Badge={76,99,25};
+    public static RectangleF StampBox(PointF at,float size,bool numbered=false){float k=Grain(size);return new RectangleF(at.X-34*k,at.Y-34*k,(numbered?98:82)*k,(numbered?127:118)*k);}
+    // 밝은 색 위의 숫자는 검게 쓴다.
+    public static bool Bright(Color ink){return (ink.R*299+ink.G*587+ink.B*114)/1000f>150;}
     // 중요 표시(별). 가운데와 반지름. 위 꼭짓점에서 시작해 바깥 · 안쪽을 번갈아 돈다.
     public static float StarSize(float size){return size*.7f;}
     public static PointF[] Star(PointF at,float r){
@@ -416,12 +429,12 @@ namespace BrowserSheriff {
     }
     // 네모 old 를 fresh 로 늘린 모습을 새로 만든다. 늘 처음 모습에서 셈한다. 예전에는 끄는 걸음마다 바뀐 것을 또 늘려서
     // 가로로만 늘려도 선이 자꾸 굵어졌다. 이제 선 굵기는 그대로 두고 모양만 늘린다.
-    public static Mark Stretch(Mark origin,RectangleF old,RectangleF fresh,PointF anchor){
-      if(old.Width<=1||old.Height<=1||fresh.Width<=2||fresh.Height<=2)return origin;
+    public static Mark Stretch(Mark origin,RectangleF old,RectangleF fresh,PointF anchor,float fine=1){
+      if(old.Width<=fine||old.Height<=fine||fresh.Width<=2*fine||fresh.Height<=2*fine)return origin;
       Mark mark=origin.Copy();
       if(mark.Kind==4||mark.Kind==7||mark.Kind==10){
         // 비율이 정해진 것은 높이에 맞춰 통째로 키우고, 잡지 않은 모퉁이를 붙들어 둔다.
-        float wanted=Math.Max(8f,Math.Min(200f,mark.Size*fresh.Height/old.Height)),f=wanted/Math.Max(1f,mark.Size);
+        float wanted=Math.Max(8f*Math.Min(1f,fine),Math.Min(200f,mark.Size*fresh.Height/old.Height)),f=wanted/Math.Max(1f,mark.Size);
         mark.Size=wanted;
         mark.From=new PointF(anchor.X+(mark.From.X-anchor.X)*f,anchor.Y+(mark.From.Y-anchor.Y)*f);mark.To=mark.From;
         return mark;
@@ -442,7 +455,8 @@ namespace BrowserSheriff {
       for(int i=0;i<mark.Points.Count;i++)mark.Points[i]=new PointF(mark.Points[i].X+dx,mark.Points[i].Y+dy);
       return mark;
     }
-    // 위에서 아래로 훑은 우리 창들의 층(0 덮개, 1 핀, 2 판서, 3 포인터 원, 4 카메라 · 녹화 표시기 · 판서 도구 상자).
+    // 위에서 아래로 훑은 우리 창들의 층(0 판서, 1 핀, 2 집중 모드 덮개, 3 포인터 원, 4 카메라 · 녹화 표시기 · 판서 도구 상자).
+    // 집중 > 화면 조각 > 판서의 차례는 사용자가 정했다(2026-12-26). 덮개가 핀과 판서도 함께 어둡게 한다.
     // 아래층 창이 위층 창보다 앞에 있으면 어긋난 것이다. 같은 층끼리는 어떤 순서든 괜찮다.
     public static bool Tidy(IList<int> layers){
       for(int i=1;i<layers.Count;i++)if(layers[i]>layers[i-1])return false;
@@ -473,13 +487,13 @@ namespace BrowserSheriff {
     // 굵기와 글자 크기를 한 손잡이로 함께 움직인다.
     public static readonly float[][] Hefts={new float[]{2,15},new float[]{5,24},new float[]{11,40}};
     // 단추 글자. 자리는 Mark.Kind 와 같다. 빈 것은 PaintIcon 이 직접 그린다(글꼴에 따라 달라 보이지 않게).
-    public static readonly string[] Tools={"✎","○","▁","▦","T","","","","","","★","",""};
+    public static readonly string[] Tools={"✎","○","▁","▦","T","","","","","","★","","",""};
     // 단추를 늘어놓는 차례
     public static readonly int[] Order={0,2,5,1,6,3,4,7,8};
     static readonly string[] Hints={
       "펜 (p) · 끌어서 그립니다","원 (o) · 끌어서 두릅니다","선 (l) · 끌어서 긋습니다","모자이크 (m) · 가릴 곳을 끌어 덮습니다",
       "글자 (t) · 쓸 자리를 누릅니다 · Esc 마침","화살표 (a) · 시작에서 가리킬 곳으로 끕니다","사각형 (r) · 끌어서 두릅니다",
-      "클릭 표시 (c) · 누를 자리를 찍습니다","지우개 (e) · 문지른 표시를 통째로 지웁니다","","","",""};   // 뒤의 넷은 판서에만 있다(BoardKit)
+      "클릭 표시 (c) · 누를 자리를 찍습니다","지우개 (e) · 문지른 표시를 통째로 지웁니다","","","","",""};   // 뒤의 다섯은 판서에만 있다(BoardKit)
     // 그림 아래에 붙는 도구 줄의 크기. 단추 두 줄과 안내 한 줄이 들어간다.
     public const int StripWide=392,StripTall=72;
     // 지우개가 닿는 거리(화면 픽셀)
@@ -523,7 +537,7 @@ namespace BrowserSheriff {
       using(Pen pen=new Pen(ink,Math.Max(.5f,shaft))){pen.StartCap=LineCap.Round;pen.EndCap=LineCap.Round;g.DrawLine(pen,from,neck);}
       using(SolidBrush fill=new SolidBrush(ink))g.FillPolygon(fill,new PointF[]{to,left,right});
     }
-    public static void Stamp(Graphics g,PointF at,float k,Color ink){
+    public static void Stamp(Graphics g,PointF at,float k,Color ink,int n=0){
       Func<float,float,PointF> P=(x,y)=>new PointF(at.X+(x-InkShape.Tip.X)*k,at.Y+(y-InkShape.Tip.Y)*k);
       Color dark=Color.FromArgb(23,23,23);
       // 밝은 색을 골라도 흰 화면에서 보이도록 진한 바탕선을 먼저 긋는다.
@@ -546,6 +560,17 @@ namespace BrowserSheriff {
       using(Pen fold=new Pen(dark,3.5f*k)){
         fold.StartCap=fold.EndCap=LineCap.Round;
         foreach(float[] line in InkShape.Folds)g.DrawLine(fold,P(line[0],line[1]),P(line[2],line[3]));
+      }
+      if(n<1)return;
+      PointF c=P(InkShape.Badge[0],InkShape.Badge[1]);float r=InkShape.Badge[2]*k;RectangleF disc=new RectangleF(c.X-r,c.Y-r,r*2,r*2);
+      using(SolidBrush fill=new SolidBrush(ink))g.FillEllipse(fill,disc);
+      using(Pen edge=new Pen(dark,4*k))g.DrawEllipse(edge,disc);
+      using(Font face=new Font("Malgun Gothic",Math.Max(1f,(n>99?20:n>9?27:33)*k),FontStyle.Bold,GraphicsUnit.Pixel))
+      using(StringFormat middle=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap})
+      using(SolidBrush pen=new SolidBrush(InkShape.Bright(ink)?dark:Color.White)){
+        System.Drawing.Text.TextRenderingHint was=g.TextRenderingHint;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;   // 투명한 그림판에서는 색 번짐(ClearType)이 얼룩이 된다
+        g.DrawString(n.ToString(CultureInfo.InvariantCulture),face,pen,new RectangleF(disc.X-r,disc.Y-r,r*4,r*4),middle);
+        g.TextRenderingHint=was;
       }
     }
     public static void Star(Graphics g,PointF at,float r,Color ink){
@@ -578,7 +603,7 @@ namespace BrowserSheriff {
     public static void Icon(Graphics g,int kind,Rectangle box,Color face){
       if(kind==5)Arrow(g,face,new PointF(box.Left+6,box.Bottom-6),new PointF(box.Right-5,box.Top+5),2f,9f);
       else if(kind==6)using(Pen pen=new Pen(face,2f))g.DrawRectangle(pen,box.Left+5,box.Top+7,box.Width-10,box.Height-14);
-      else if(kind==7)Stamp(g,new PointF(box.Left+box.Width/2f-1.2f,box.Top+box.Height/2f-4.2f),.165f,face);
+      else if(kind==7||kind==13)Stamp(g,new PointF(box.Left+box.Width/2f-1.2f,box.Top+box.Height/2f-4.2f),.165f,face);
       else if(kind==8){
         GraphicsState keep=g.Save();
         g.TranslateTransform(box.Left+box.Width/2f,box.Top+box.Height/2f);g.RotateTransform(-45);
@@ -589,6 +614,11 @@ namespace BrowserSheriff {
     }
   }
   partial class PinForm:Form {
+    // WM_DPICHANGED (PointerWindow 의 설명)
+    protected override void WndProc(ref Message m){if(m.Msg==0x02E0)return;base.WndProc(ref m);}
+    // 누른 창은 운영체제가 딸린 창까지 맨 앞으로 올린다. 판서가 핀을, 핀이 도구 상자를 덮지 않게 그 일이 끝난 뒤 순서를 바로잡는다.
+    protected override void OnActivated(EventArgs e){base.OnActivated(e);Resettle();}
+    protected void Resettle(){if(IsHandleCreated&&!IsDisposed)BeginInvoke(new Action(host.SettleBoard));}
     Bitmap source;
     Bitmap shown;
     readonly Presenter host;
@@ -796,7 +826,7 @@ namespace BrowserSheriff {
       Func<RectangleF,RectangleF> R=r=>new RectangleF(box.Left+r.X*sx,box.Top+r.Y*sy,r.Width*sx,r.Height*sy);
       g.SmoothingMode=SmoothingMode.AntiAlias;
       if(mark.Kind==5){InkPaint.Arrow(g,mark.Ink,P(mark.From),P(mark.To),mark.Width*sx,(8+mark.Width*2.6f)*sx);return;}
-      if(mark.Kind==7){InkPaint.Stamp(g,P(mark.From),InkShape.Grain(mark.Size)*sx,mark.Ink);return;}
+      if(mark.Kind==7){InkPaint.Stamp(g,P(mark.From),InkShape.Grain(mark.Size)*sx,mark.Ink,mark.N);return;}
       if(mark.Kind==4){if(mark.Text.Length>0)PaintText(g,mark,P(mark.From),sx);return;}
       if(mark.Kind==10){InkPaint.Star(g,P(mark.From),InkShape.StarSize(mark.Size)*sx,mark.Ink);return;}
       // 형광펜은 글이 비쳐 보여야 한다.
@@ -886,7 +916,7 @@ namespace BrowserSheriff {
     // 표시 하나가 그림 안에서 차지하는 네모. 고르고 옮기고 크기를 바꾸는 바탕이다.
     RectangleF MarkBox(Mark mark){
       if(mark.Kind==4)return TextBoxOf(mark);
-      if(mark.Kind==7)return InkShape.StampBox(mark.From,mark.Size);
+      if(mark.Kind==7)return InkShape.StampBox(mark.From,mark.Size,mark.N>0);
       if(mark.Kind==10){float r=InkShape.StarSize(mark.Size);return new RectangleF(mark.From.X-r,mark.From.Y-r,r*2,r*2);}
       float pad=InkShape.Pad(mark);
       if(mark.Kind==0||mark.Kind==9){
@@ -902,6 +932,8 @@ namespace BrowserSheriff {
     }
     // 화면의 1픽셀이 그림에서 얼마인가
     float Grain {get{return shown.Width/(float)Math.Max(1,Box.Width);}}
+    // 확대한 화면에 쓸 때도 펜은 눈에 보이는 굵기 그대로다. 핀은 예전처럼 그림의 굵기로 쓴다.
+    float Fine {get{return OnScreen?Grain:1f;}}
     // 눈에 보이는 선에 닿은 것을 먼저 고른다. 없으면 네모가 가장 작은 것. 예전에는 네모만 봐서
     // 큰 원이나 비스듬한 선이 그 안의 작은 표시를 가로막았다.
     int MarkHit(Point point){
@@ -918,7 +950,12 @@ namespace BrowserSheriff {
     void Rub(PointF a,PointF b){
       float reach=InkKit.Rub*Grain;
       int gone=marks.RemoveAll(mark=>InkShape.Touches(mark,MarkBox(mark),a,b,reach));
-      if(gone>0)Invalidate();else Touch();
+      if(gone>0){Recount();Invalidate();}else Touch();
+    }
+    // 번호 클릭을 지우면 남은 것의 번호를 앞에서부터 다시 매긴다. 이미지 편집기와 같은 규칙이다. 되돌리기와 나눠 쓰는 표시라 베껴 고친다.
+    void Recount(){
+      int n=0;
+      for(int i=0;i<marks.Count;i++)if(marks[i].N>0&&marks[i].N!=++n){Mark mark=marks[i].Copy();mark.N=n;marks[i]=mark;}
     }
     Rectangle ChosenFrame(){
       if(chosen<0||chosen>=marks.Count)return Rectangle.Empty;
@@ -945,7 +982,7 @@ namespace BrowserSheriff {
     void DropChosen(){
       if(chosen<0||chosen>=marks.Count)return;
       int index=chosen;
-      DropGrab();Remember();marks.RemoveAt(index);chosen=-1;
+      DropGrab();Remember();marks.RemoveAt(index);Recount();chosen=-1;
       Flash("고른 것을 지웠습니다");Invalidate();
     }
     // 모자이크는 그 자리 픽셀로 미리 만들어 둔 조각이다. 옮기거나 늘렸으면 다시 만든다.
@@ -1110,7 +1147,7 @@ namespace BrowserSheriff {
     }
     void SetTextSize(int index,float wanted){
       if(index<0||index>=marks.Count)return;
-      marks[index].Size=Math.Max(8f,Math.Min(200f,wanted));
+      marks[index].Size=Math.Max(8f*Math.Min(1f,Fine),Math.Min(200f,wanted));
       if(editing==index&&editor!=null){
         float sx=Box.Width/(float)Math.Max(shown.Width,1);
         Font old=editor.Font;editor.Font=TextFace(marks[index].Size,sx);old.Dispose();
@@ -1187,7 +1224,9 @@ namespace BrowserSheriff {
       Mark mark=marks[chosen].Copy();mark.Ink=colour;mark.Tints.Clear();marks[chosen]=mark;
       Settle();Invalidate();
     }
-    void Reheft(float[] heft){
+    float[] Thin(float[] heft){return new float[]{heft[0]*Fine,heft[1]*Fine};}
+    void Reheft(float[] wanted){
+      float[] heft=Thin(wanted);
       if(editor!=null&&editing>=0){SetTextSize(editing,heft[1]);return;}
       if(!picking||chosen<0||chosen>=marks.Count)return;
       Remember();
@@ -1200,9 +1239,10 @@ namespace BrowserSheriff {
         if(marks.Count==0)Flash("지울 표시가 없습니다");
         Remember();rubbing=true;rubFrom=here;Rub(here,here);return;
       }
-      float[] heft=Hefts[Math.Min(heftIndex,Hefts.Length-1)];int kind=tool==11?2:tool==12?0:tool;
+      float[] heft=Thin(Hefts[Math.Min(heftIndex,Hefts.Length-1)]);int kind=tool==11?2:tool==12?0:tool==13?7:tool;
       Mark mark=new Mark{Kind=kind,Ink=InkKit.Inks[Math.Min(inkIndex,InkKit.Inks.Length-1)],
                          Width=kind==9?InkShape.MarkerWidth(heft[0]):heft[0],Size=heft[1],From=here,To=here};
+      if(tool==13){mark.N=1;foreach(Mark old in marks)if(old.N>0)mark.N++;}
       fading=tool==12;straight=Squared;
       if(kind==0||kind==9)mark.Points.Add(here);
       if(tool==4){
@@ -1241,8 +1281,8 @@ namespace BrowserSheriff {
       Mark mark=live;live=null;
       bool drawn=mark.Kind==0||mark.Kind==9;
       // 화면에 쓸 때는 콕 찍은 점(마침표 · i 의 점)도 글씨다.
-      if(OnScreen&&drawn&&mark.Points.Count==1)mark.Points.Add(new PointF(mark.From.X+.6f,mark.From.Y));
-      bool enough=drawn?mark.Points.Count>1:mark.Kind==7||mark.Kind==10||mark.Box.Width>3||mark.Box.Height>3;
+      if(OnScreen&&drawn&&mark.Points.Count==1)mark.Points.Add(new PointF(mark.From.X+.6f*Fine,mark.From.Y));
+      bool enough=drawn?mark.Points.Count>1:mark.Kind==7||mark.Kind==10||mark.Box.Width>3*Fine||mark.Box.Height>3*Fine;
       if(!enough){Invalidate();return;}
       if(fading&&OnScreen){Haunt(mark);return;}
       if(mark.Kind==3)Shade(mark);
@@ -1631,7 +1671,7 @@ namespace BrowserSheriff {
                                    (stretchCorner==0||stretchCorner==1)?box.Bottom:box.Top);
           RectangleF wanted=new RectangleF(Math.Min(anchor.X,here.X),Math.Min(anchor.Y,here.Y),
                                            Math.Abs(here.X-anchor.X),Math.Abs(here.Y-anchor.Y));
-          if(stretching<marks.Count)marks[stretching]=InkShape.Stretch(origin,box,wanted,anchor);
+          if(stretching<marks.Count)marks[stretching]=InkShape.Stretch(origin,box,wanted,anchor,Fine);
           Touch();
         }
         else if(shifting>=0){
@@ -1645,7 +1685,7 @@ namespace BrowserSheriff {
         else if(sizingText>=0){
           // 오른쪽·아래로 끌수록 커진다.
           float step=(e.Location.X-sizeGrab.X)+(e.Location.Y-sizeGrab.Y);
-          SetTextSize(sizingText,sizeStart+step*0.6f);
+          SetTextSize(sizingText,sizeStart+step*0.6f*Fine);
         }
         else if(movingText>=0){
           if(Math.Abs(e.Location.X-moveGrab.X)>2||Math.Abs(e.Location.Y-moveGrab.Y)>2)movedText=true;
@@ -1851,19 +1891,66 @@ namespace BrowserSheriff {
   // 화면에 판서하기 (사용자 요청, 2026-12-24) ------------------------------------
   // 화면만 한 투명한 핀이다. 그리기 · 고르기 · 글자 · 지우개 · 되돌리기는 핀의 것을 그대로 쓰고(PinForm),
   // 바탕(투명 · 칠판) · 사라지는 펜 · 마우스 쓰기 · 도구 상자만 여기에 있다. 숫자와 글은 맥(Board · BoxKit)과 같다.
+  // 확대의 자리 셈. 맥(Loupe)과 숫자가 같다. 붙든 자리(held)는 ‘그 점의 그림이 제자리에 있는’ 점이다.
+  static class Loupe {
+    public const float Most=4;
+    // 상자의 단추는 반 배씩 오르내린다.
+    public static float Step(float level,bool up){
+      return Math.Max(1f,Math.Min(Most,((float)(up?Math.Floor(level*2+.01)+1:Math.Ceiling(level*2-.01)-1))/2));
+    }
+    // 확대한 화면에 보이는 네모가 시작하는 곳
+    public static float Corner(float held,float level){return held*(1-1/level);}
+    // mouse 밑의 그림이 그대로 mouse 밑에 있도록 배율을 바꿀 때 새로 붙들 자리
+    public static float Hold(float held,float mouse,float from,float to,float room){
+      if(to<=1)return mouse;
+      return Math.Max(0,Math.Min(room*(1-1/to),Corner(held,from)+mouse/from-mouse/to))/(1-1/to);
+    }
+  }
   static class BoardKit {
     public static readonly string[] Grounds={"화면 위에 쓰기","흰 칠판","모눈 칠판","초록 칠판"};
     // 화면 전체에 쓰므로 핀보다 굵고 크게 잡는다.
     public static readonly float[][] Hefts={new float[]{3,24},new float[]{6,40},new float[]{12,64}};
     // 단추를 늘어놓는 차례. 자리는 Mark.Kind 와 같다.
-    public static readonly int[] Order={0,9,11,2,5,1,6,4,10,7,3,12,8};
+    public static readonly int[] Order={0,9,11,2,5,1,6,4,10,7,13,3,12,8};
     static readonly string[] Hints={
       "펜 (P) · Shift 를 누르고 그으면 반듯한 선","원 (O) · Shift 를 누르면 동그란 원","선 (L) · Shift 를 누르면 45도마다",
       "모자이크 (M) · 가릴 곳을 끌어 덮습니다","글자 (T) · 쓸 자리를 누릅니다 · Esc 마침","화살표 (A) · 가리킬 곳으로 끕니다",
       "사각형 (R) · Shift 를 누르면 정사각형","클릭 표시 (C) · 누른 자리에 손가락","지우개 (E) · 문지른 표시를 통째로 지웁니다",
-      "형광펜 (H) · 글이 비쳐 보입니다","중요 표시 (S) · 누른 자리에 별표","밑줄 (U) · 늘 반듯하게 그어집니다","사라지는 펜 (F) · 잠깐 보였다 저절로 없어집니다"};
-    public const float Wide=84,Thin=14,Head=84,Edge=8;
-    public static readonly string[] Acts={"undo","redo","clear","ground","mouse","save","fix","close"};
+      "형광펜 (H) · 글이 비쳐 보입니다","중요 표시 (S) · 누른 자리에 별표","밑줄 (U) · 늘 반듯하게 그어집니다","사라지는 펜 (F) · 잠깐 보였다 저절로 없어집니다",
+      "번호 클릭 (N) · 누를 때마다 1, 2, 3 … 이 붙습니다"};
+    public const float Wide=84,Thin=22,Head=84,Edge=8;
+    // 다있쌤 책갈피(초록 막대)와 한눈에 갈리게 판서는 필기구로 그린다: 숨으면 노란 연필, 펼치면 종이색 머리에 남색 상자.
+    public const int Navy=0x27304A,Night=0x1F2740,Sun=0xFFCD3C,Paper=0xFFF4D6,Milk=0xF6F3EA,Scrawl=0xE5484D;
+    // 끝이 아래로 선 연필(22 x 84). 빛깔과 꼭짓점: 지우개 · 쇠붙이 · 쇠붙이 줄 둘 · 깎인 나무 · 몸통 세 면 · 심. 맥(BoxKit)과 숫자가 같다.
+    public static readonly int[] PencilInk={0xF28B9B,0xC9CED8,0x8F97A6,0x8F97A6,0xF3D3A4,0xFFD75E,0xFFC42E,0xE9A51F,0x27304A};
+    public static readonly float[][] Pencil={
+      new float[]{2,12,2,7,3.5f,4,7,2,15,2,18.5f,4,20,7,20,12},
+      new float[]{2,11.5f,20,11.5f,20,18,2,18},
+      new float[]{2,13.4f,20,13.4f,20,14.4f,2,14.4f},
+      new float[]{2,15.6f,20,15.6f,20,16.6f,2,16.6f},
+      new float[]{2,59,20,59,13.2f,76.5f,8.8f,76.5f},
+      new float[]{2,18,7.5f,18,7.5f,59,4.75f,62.5f,2,59},
+      new float[]{7.5f,18,14.5f,18,14.5f,59,11,63.5f,7.5f,59},
+      new float[]{14.5f,18,20,18,20,59,17.25f,62.5f,14.5f,59},
+      new float[]{8.8f,76.5f,13.2f,76.5f,11,82.5f}};
+    public static readonly float[] Rim={2,12,2,7,3.5f,4,7,2,15,2,18.5f,4,20,7,20,59,13.2f,76.5f,11,82.5f,8.8f,76.5f,2,59};
+    public static Color Tint(int rgb,int alpha=255){return Color.FromArgb(alpha,rgb>>16&255,rgb>>8&255,rgb&255);}
+    static PointF[] Spots(float[] all){PointF[] made=new PointF[all.Length/2];for(int i=0;i<made.Length;i++)made[i]=new PointF(all[i*2],all[i*2+1]);return made;}
+    // 마우스를 쓰는 동안의 몸통 세 면. 색이 빠진 연필은 ‘내려놓은 펜’ 이고, 누르면 다시 쓴다.
+    public static readonly int[] Faded={0xF4F6FA,0xE1E6EE,0xC6CEDA};
+    public static void PaintPencil(Graphics g,bool idle=false){
+      using(SolidBrush under=new SolidBrush(Tint(idle?Faded[1]:0xFFC42E)))g.FillPolygon(under,Spots(Rim));      // 면 사이로 뒤가 비치지 않게 먼저 통째로 칠한다
+      for(int i=0;i<Pencil.Length;i++)using(SolidBrush fill=new SolidBrush(Tint(idle&&i>4&&i<8?Faded[i-5]:PencilInk[i])))g.FillPolygon(fill,Spots(Pencil[i]));
+      using(Pen edge=new Pen(Tint(Navy,178),1f)){edge.LineJoin=LineJoin.Round;g.DrawPolygon(edge,Spots(Rim));}
+    }
+    // 맨 위의 넓은 단추 둘. 화살표 그림 하나로는 ‘마우스 쓰기’ 를 찾지 못했다(사용자 보고, 2026-12-25). 글로 적어 둔다.
+    public static readonly string[] Wides={"mouse","wipe"};
+    // 상자 머리와 접힌 연필에 적는 글. 누르면 할 일이 아니라 지금 상태를 적는다(사용자 요청, 2026-12-26).
+    public static string Mode(bool writing){return writing?"판서":"마우스";}
+    public static string Label(string act,bool writing){return act=="screen"?"다른 모니터":act=="mouse"?(writing?"마우스":"다시 쓰기"):(writing?"지우고 마우스":"새로 쓰기");}
+    public static readonly string[] Zooms={"smaller","actual","larger"};
+    public const string Slate="확대는 화면 위에 쓸 때만 됩니다";
+    public static readonly string[] Acts={"undo","redo","ground","save","fix","close"};
     public const string Prefix="다있쌤-판서-";
     // 사라지는 펜: 손을 떼고 1.2초 그대로 있다가 0.6초에 걸쳐 옅어진다.
     public const double Hold=1.2,Fade=0.6;
@@ -1873,20 +1960,29 @@ namespace BrowserSheriff {
       if(key==Keys.U)return "t11";
       if(key==Keys.S)return "t10";
       if(key==Keys.F)return "t12";
+      if(key==Keys.N)return "t13";
       if(key==Keys.B)return "ground";
       if(key==Keys.Y)return "redo";
       return key>=Keys.D1&&key<=Keys.D6?"c"+(key-Keys.D1):"";
     }
     // 자리 계산은 창을 모르며 맥(BoxKit)과 숫자가 같다. y 는 위에서 아래로 잰다.
-    public static float Button(float room){return Math.Max(22f,Math.Min(34f,(float)Math.Floor((room-90)/11)));}
-    public static List<KeyValuePair<RectangleF,string>> Cells(float b,List<float> lines,out float tall){
+    // 단추 줄의 수. 모니터가 두 대 이상이면(more) 넓은 단추 둘 밑에 ‘다른 모니터’ 가 한 줄 더 붙는다.
+    public static int Rows(bool more){return more?15:14;}
+    public static float Button(float room,bool more=false){return Math.Max(20f,Math.Min(34f,(float)Math.Floor((room-99)/Rows(more))));}
+    public static List<KeyValuePair<RectangleF,string>> Cells(float b,List<float> lines,out float tall,bool more=false){
       List<KeyValuePair<RectangleF,string>> made=new List<KeyValuePair<RectangleF,string>>();float y=5;
       Action<RectangleF,string> add=(r,act)=>made.Add(new KeyValuePair<RectangleF,string>(r,act));
       Action<IList<string>> pairs=all=>{
         for(int i=0;i<all.Count;i++)add(new RectangleF(i%2==0?6:43,y+i/2*b+1,35,b-2),all[i]);
         y+=(all.Count+1)/2*b;
       };
-      List<string> tools=new List<string>{"pick"};foreach(int kind in Order)tools.Add("t"+kind);
+      List<string> tools=new List<string>{"pick"};foreach(int kind in Order)tools.Add("t"+kind);tools.Add("clear");
+      foreach(string act in Wides){add(new RectangleF(6,y+1,72,b-2),act);y+=b;}
+      if(more){add(new RectangleF(6,y+1,72,b-2),"screen");y+=b;}
+      // 화면 확대: 작게 · 지금 배율(누르면 원래 크기) · 크게
+      for(int i=0;i<3;i++)add(new RectangleF(new float[]{6,28,56}[i],y+1,new float[]{21,27,22}[i],b-2),Zooms[i]);
+      y+=b;
+      lines.Add(y+4);y+=9;
       pairs(tools);
       lines.Add(y+4);y+=9;
       for(int i=0;i<7;i++)add(new RectangleF(7+i%4*18.5f,y+i/4*20+2,16,16),"c"+i);
@@ -1899,13 +1995,13 @@ namespace BrowserSheriff {
     }
     // 머리(손잡이)가 놓일 자리와, 단추를 아래로 펼칠지 위로 펼칠지. room 은 쓸 수 있는 높이.
     // 낮은 화면의 한가운데처럼 어느 쪽도 모자라면 펼치는 동안만 머리를 밀어(open) 상자를 화면 안에 둔다.
-    public static void Plan(float room,float spot,out float top,out float open,out bool below,out float button){
+    public static void Plan(float room,float spot,out float top,out float open,out bool below,out float button,bool more=false){
       top=(float)Math.Round(Edge+Math.Max(0,room-Head-Edge*2)*Math.Max(0,Math.Min(1,spot)));
-      float under=room-top-Head-Edge,over=top-Edge,tall;below=under>=34*11+90||under>=over;
-      button=Button(Math.Max(0,below?under:over));Cells(button,new List<float>(),out tall);
+      float under=room-top-Head-Edge,over=top-Edge,tall;below=under>=34*Rows(more)+99||under>=over;
+      button=Button(Math.Max(0,below?under:over),more);Cells(button,new List<float>(),out tall,more);
       open=below?Math.Max(Edge,Math.Min(top,room-Edge-Head-tall)):Math.Max(top,Edge+tall);
     }
-    public static string Hint(string act,bool pinned,bool writing,int ground){
+    public static string Hint(string act,bool pinned,bool writing,int ground,string combo){
       int i=InkKit.Number(act);
       if(i>=0&&act[0]=='t')return i<Hints.Length?Hints[i]:"";
       if(i>=0&&act[0]=='c')return i==InkKit.CustomIndex?"다른 색 고르기":"색 ("+(i+1)+") · 형광펜은 색을 따로 기억합니다";
@@ -1915,10 +2011,16 @@ namespace BrowserSheriff {
       if(act=="redo")return "다시 하기 (Y)";
       if(act=="clear")return "모두 지우기 · 되돌리기로 살릴 수 있습니다";
       if(act=="ground")return "바탕 바꾸기 (B) · 지금: "+Grounds[ground];
-      if(act=="mouse")return writing?"마우스 쓰기 (Esc) · 판서를 남겨 둔 채 컴퓨터를 씁니다":"판서로 돌아가기";
+      if(act=="mouse")return writing?"마우스 쓰기 (스페이스바 · "+combo+") · 판서와 확대를 둔 채 화면을 넘기거나 프로그램을 바꿉니다":"이어서 쓰기 ("+combo+") · 화면 끝의 연필을 눌러도 됩니다";
+      if(act=="wipe")return writing?"모두 지우고 마우스 쓰기 · 다시 쓸 때는 화면 끝의 연필을 누릅니다":"모두 지우고 새로 쓰기 · 되돌리기로 살릴 수 있습니다";
+      if(act=="screen")return "판서를 다른 모니터로 옮기기 · 쓴 것은 그 화면에 두고 가고, 돌아오면 다시 보입니다";
+      if(writing&&ground>0&&Array.IndexOf(Zooms,act)>=0)return Slate;
+      if(act=="smaller")return "작게 · Ctrl + Alt + 휠로도 됩니다";
+      if(act=="actual")return "원래 크기로";
+      if(act=="larger")return "크게 · Ctrl + Alt + 휠로도 됩니다 · 쓰기 시작할 때까지 화면이 마우스를 따라갑니다";
       if(act=="save")return "화면째 저장하고 복사 · 바탕화면 ‘캡처이미지’";
       if(act=="fix")return pinned?"고정됨 · 누르면 마우스가 떠날 때 숨습니다":"숨김 켜짐 · 누르면 늘 펼쳐 둡니다";
-      return "판서 끝내기";
+      return writing?"판서 끝내기 (Esc) · 쓴 것은 다시 켜서 되돌리기로 살립니다":"판서 끝내기 · 마우스를 쓰는 동안 Esc 는 쓰던 프로그램이 받습니다";
     }
     // 24칸짜리 그림. 앞의 1 은 채우는 것, 0 은 긋는 것. 글꼴에 없는 모양만 여기에 있다.
     public static float[][] Art(string act){
@@ -1952,45 +2054,77 @@ namespace BrowserSheriff {
       // 층 창에는 자식 글상자가 보이지 않는다. 작은 창을 따로 띄워 그 안에 둔다.
       LodgeForm lodging;Rectangle editorAt=Rectangle.Empty;Color backdrop=Color.White;
       IntPtr before=IntPtr.Zero;                 // 글쇠를 돌려줄 창
+      public string At="";                      // 어느 모니터의 것인가(Screen.DeviceName)
       public BoardForm(Rectangle stage,float scale,Presenter owner):base(new Bitmap(stage.Width,stage.Height,System.Drawing.Imaging.PixelFormat.Format1bppIndexed),owner){
         Stage=stage;Ratio=scale;Bounds=stage;Natural=stage;Cursor=Cursors.Cross;
         hefts=new float[3][];for(int i=0;i<3;i++)hefts[i]=new float[]{BoardKit.Hefts[i][0]*scale,BoardKit.Hefts[i][1]*scale};
       }
       public bool Writing {get{return writing;}}
+      public string Combo {get{return host.BoardKey;}}
+      // 칠판이 화면을 가리고 있다. 마우스를 쓰는 동안에는 칠판이 비켜 있으므로 뒤의 화면을 확대할 수 있다.
+      public bool Slated {get{return writing&&ground>0;}}
       // 도구 상자가 물어보는 것: 지금 모습 한 줄, 켜져 있는 단추, 흐리게 보일 단추
-      public string Face(){return tool+"|"+picking+"|"+inkIndex+"|"+heftIndex+"|"+(past.Count>0)+"|"+(future.Count>0)+"|"+ground+"|"+writing+"|"+InkKit.Custom.ToArgb();}
+      public string Face(){return tool+"|"+picking+"|"+inkIndex+"|"+heftIndex+"|"+(past.Count>0)+"|"+(future.Count>0)+"|"+ground+"|"+writing+"|"+InkKit.Custom.ToArgb()+"|"+Level;}
+      // 상자의 배율 글. 칠판에서는 확대하지 않는다.
+      public string Level {get{return (Slated?1f:host.LevelOf(Stage)).ToString("0.0",CultureInfo.InvariantCulture)+"×";}}
       public bool IsOn(string act){
         int n=InkKit.Number(act);
         if(n>=0)return act[0]=='c'?inkIndex==n:act[0]=='h'?heftIndex==n:writing&&!picking&&tool==n;
-        return act=="pick"?writing&&picking:act=="ground"?ground>0:act=="mouse"&&!writing;
+        return act=="pick"?writing&&picking:act=="ground"&&ground>0;
       }
-      public bool IsDim(string act){return act=="undo"&&past.Count==0||act=="redo"&&future.Count==0;}
+      public bool IsDim(string act){return act=="undo"&&past.Count==0||act=="redo"&&future.Count==0||(act=="smaller"||act=="actual"||act=="larger")&&Slated||act=="smaller"&&host.LevelOf(Stage)<=1.001f||act=="larger"&&host.LevelOf(Stage)>=Loupe.Most;}
       public int Ground {get{return ground;}}
       Rectangle All {get{return new Rectangle(0,0,Stage.Width,Stage.Height);}}
       protected override bool OnScreen {get{return true;}}
       protected override float[][] Hefts {get{return hefts;}}
-      protected override Rectangle Box {get{return All;}}
+      // 확대한 화면에서 지금 보이는 곳. 표시는 늘 원래 크기의 화면 좌표로 담고, 그릴 때와 누를 때만 이 네모로 옮긴다.
+      // 그리기 · 고르기 · 지우개 · 글상자가 모두 Box 를 거치므로 함께 맞는다.
+      float sight=1;Point sightAt=Point.Empty;bool turned=false;
+      public float Sight {get{return sight;}}
+      protected override Rectangle Box {get{
+        if(ground>0||sight<=1.001f)return All;
+        return new Rectangle(-(int)Math.Round(sightAt.X*sight),-(int)Math.Round(sightAt.Y*sight),(int)Math.Round(Stage.Width*sight),(int)Math.Round(Stage.Height*sight));
+      }}
+      public void Look(float level,Point corner){
+        if(level<=1.001f){level=1;corner=Point.Empty;}
+        if(sight==level&&sightAt==corner)return;
+        if(editor!=null)CloseEditor(true);
+        sight=level;sightAt=corner;
+        if(marks.Count+ghosts.Count==0&&live==null){if(Kit!=null)Kit.Stir();return;}      // 쓴 것이 없으면 다시 그릴 것도 없다
+        turned=true;
+        foreach(Ghost ghost in ghosts)ghost.Area=Around(ghost.Mark);
+        Repaint();
+      }
+      Rectangle inked=Rectangle.Empty;           // 종이에 그려 둔 것들이 차지하는 자리
+      // 획을 긋거나 무엇을 끌고 있는 중. 그 사이에는 배율을 바꾸지 않는다.
+      public bool Busy {get{return leaving||live!=null||rubbing||shifting>=0||stretching>=0||movingText>=0||sizingText>=0;}}
+      public void Settled(){if(editor!=null)CloseEditor(true);}
       // WS_EX_LAYERED|WS_EX_TOOLWINDOW, 마우스를 쓰는 동안에는 WS_EX_TRANSPARENT|WS_EX_NOACTIVATE 도.
       protected override CreateParams CreateParams {get{CreateParams p=base.CreateParams;p.ExStyle|=0x00080080|(writing?0:0x08000020);return p;}}
       protected override void WndProc(ref Message m){
         if(m.Msg==0x02E0)return;                 // WM_DPICHANGED: 크기는 우리가 정한다
+        if(m.Msg==0x0112&&(m.WParam.ToInt64()&0xFFF0)==0xF100)return;   // SC_KEYMENU: Ctrl+Alt+휠 뒤에 Alt 를 떼도 메뉴로 들어가 글쇠를 먹지 않게 한다
         // 전자칠판 · 펜 태블릿: 꾹 누르면 오른쪽 클릭이 되는 것과 휙 긋기 동작을 끈다. 켜 두면 획의 첫머리가 늦게 나온다.
         if(m.Msg==0x02CC){m.Result=new IntPtr(0x00010019);return;}   // WM_TABLET_QUERYSYSTEMGESTURESTATUS
         base.WndProc(ref m);
       }
       public void Say(string text){Flash(text);}
       public void Begin(){
-        before=Native.GetForegroundWindow();
+        if(before==IntPtr.Zero)before=Native.GetForegroundWindow();
         Kit=new BoxForm(this);Kit.Owner=this;    // 딸린 창은 늘 주인 창 위에 있다. 판서를 눌러 앞으로 와도 상자를 덮지 않는다
         Render();if(gone||broken)return;         // 첫 그림도 그리지 못하면 창을 띄우지 않는다
-        Show();Activate();Focus();
+        Show();if(writing){Activate();Focus();}
         Kit.Place();Kit.Show();
       }
       // 이 판서에 딸린 창들. 확대 렌즈에서 빼고 겹침 순서를 맞출 때 쓴다.
       public Form[] Helpers {get{return new Form[]{Kit,Kit==null?null:Kit.Tip,lodging};}}
       // ── 그리기
       protected override void Repaint(){Add(Rectangle.Union(loose,Loose()));if(Kit!=null)Kit.Stir();}
-      protected override void Wet(RectangleF area){Add(Rectangle.Round(area));}
+      protected override void Wet(RectangleF area){Add(ToView(area));}
+      Rectangle ToView(RectangleF r){
+        Rectangle box=Box;float sx=box.Width/(float)Stage.Width,sy=box.Height/(float)Stage.Height;
+        return Rectangle.FromLTRB((int)Math.Floor(box.X+r.Left*sx),(int)Math.Floor(box.Y+r.Top*sy),(int)Math.Ceiling(box.X+r.Right*sx),(int)Math.Ceiling(box.Y+r.Bottom*sy));
+      }
       static Rectangle Join(Rectangle a,Rectangle b){return a.Width<=0||a.Height<=0?b:b.Width<=0||b.Height<=0?a:Rectangle.Union(a,b);}
       void Add(Rectangle area){
         if(gone)return;
@@ -2012,10 +2146,10 @@ namespace BrowserSheriff {
         foreach(Ghost ghost in ghosts)all=Join(all,ghost.Area);
         return all;
       }
-      Rectangle Around(Mark mark){RectangleF r=MarkBox(mark);r.Inflate(2,2);return Rectangle.Ceiling(new RectangleF((float)Math.Floor(r.X),(float)Math.Floor(r.Y),r.Width+1,r.Height+1));}
+      Rectangle Around(Mark mark){Rectangle r=ToView(MarkBox(mark));r.Inflate(3,3);return r;}
       void Render(){
         queued=false;
-        if(gone||broken)return;
+        if(gone||broken||(leaving&&!saving))return;
         try{
           if(face==null){face=new Glass(Stage.Width,Stage.Height);leaf=new Glass(Stage.Width,Stage.Height);}
           // 종이에 이미 그려 둔 것과 견주어, 뒤에 더한 것뿐이면 그것만 얹고 아니면 처음부터 다시 그린다.
@@ -2023,10 +2157,13 @@ namespace BrowserSheriff {
           List<Mark> now=new List<Mark>(marks.Count);bool hide=!writing&&ground>0;
           for(int i=0;i<marks.Count;i++)if(i!=aside&&i!=editing&&!hide)now.Add(marks[i]);
           int same=0,wanted=ground*2+(writing?1:0);while(same<now.Count&&same<drawn.Count&&ReferenceEquals(now[same],drawn[same]))same++;
-          if(wanted!=look||same<drawn.Count){
-            using(Graphics g=Graphics.FromImage(leaf.Face)){PaintGround(g,hide);foreach(Mark mark in now)PaintMark(g,All,mark);}
-            wet=All;
-          }else if(same<now.Count)using(Graphics g=Graphics.FromImage(leaf.Face))for(int i=same;i<now.Count;i++){PaintMark(g,All,now[i]);wet=Join(wet,Around(now[i]));}
+          if(wanted!=look||same<drawn.Count||turned){
+            // 보는 곳만 옮겼으면 글씨가 있던 자리와 옮겨 간 자리만 바뀐다. 화면 전체를 창에 다시 싣지 않는다.
+            bool only=wanted==look&&same==drawn.Count&&same==now.Count;Rectangle was=inked;
+            turned=false;inked=Rectangle.Empty;foreach(Mark mark in now)inked=Join(inked,Rectangle.Intersect(Around(mark),All));
+            using(Graphics g=Graphics.FromImage(leaf.Face)){PaintGround(g,hide);foreach(Mark mark in now)PaintMark(g,Box,mark);}
+            wet=only?Join(wet,Join(was,inked)):All;
+          }else if(same<now.Count)using(Graphics g=Graphics.FromImage(leaf.Face))for(int i=same;i<now.Count;i++){PaintMark(g,Box,now[i]);wet=Join(wet,Around(now[i]));inked=Join(inked,Rectangle.Intersect(Around(now[i]),All));}
           drawn=now;look=wanted;
           Rectangle area=Rectangle.Intersect(wet,All);wet=Rectangle.Empty;loose=Loose();
           if(area.Width<=0||area.Height<=0)return;
@@ -2034,10 +2171,10 @@ namespace BrowserSheriff {
           using(Graphics g=Graphics.FromImage(face.Face)){
             g.SetClip(area);g.SmoothingMode=SmoothingMode.AntiAlias;
             if(!hide){
-              PaintLoose(g,All);
+              PaintLoose(g,Box);
               long ticks=Environment.TickCount64;
               foreach(Ghost ghost in ghosts){
-                Mark pale=ghost.Mark.Copy();pale.Ink=Color.FromArgb((int)(255*BoardKit.Light((ticks-ghost.Born)/1000.0)),pale.Ink);PaintMark(g,All,pale);
+                Mark pale=ghost.Mark.Copy();pale.Ink=Color.FromArgb((int)(255*BoardKit.Light((ticks-ghost.Born)/1000.0)),pale.Ink);PaintMark(g,Box,pale);
               }
             }
             if(writing&&!hushed){PaintHandles(g);if(tip.HasValue)PaintTip(g,tip.Value);if(note.Length>0)PaintNote(g);}
@@ -2092,9 +2229,41 @@ namespace BrowserSheriff {
         if(next==tip)return;
         Add(TipBox(tip));Add(TipBox(next));tip=next;
       }
-      protected override void OnMouseDown(MouseEventArgs e){if(!writing)return;if(Kit!=null)Kit.Tuck();base.OnMouseDown(e);}
+      protected override void OnMouseDown(MouseEventArgs e){if(!writing)return;if(Kit!=null)Kit.Tuck();host.Grip(new Point(e.X+Stage.X,e.Y+Stage.Y));base.OnMouseDown(e);}
+      // 발표와 같은 단축키(Ctrl + Alt + 휠). 발표를 켰으면 훅이 먼저 집어 가므로 두 번 바뀌지 않는다. 그냥 휠은 쓰다가 스치기 쉬워 듣지 않는다.
+      protected override void OnMouseWheel(MouseEventArgs e){
+        if((Control.ModifierKeys&(Keys.Control|Keys.Alt))==(Keys.Control|Keys.Alt))host.BoardWheel(e.Delta);
+      }
+      // Esc 를 누르는 순간 화면에서 걷고, 뗄 때 진짜로 끝내며 글쇠를 돌려준다. 뗄 때까지 보이면 늦게 꺼지는 것 같고(사용자 보고, 2026-12-26),
+      // 누르는 순간 글쇠까지 돌려주면 꾹 누른 Esc 가 쓰던 프로그램에 들어가 전체 화면이나 슬라이드 쇼가 끝난다.
+      bool leaving=false;System.Windows.Forms.Timer leaveTimer;
+      void StepOut(){
+        leaving=true;armed=Keys.None;PassClicks(true);
+        // 창을 숨기면 글쇠가 곧바로 넘어가므로 화면 밖으로 치운다. 화면째 저장하는 중이면 쓴 것이 그림에 담기게 그대로 둔다.
+        if(!saving){if(Kit!=null){if(Kit.Tip!=null)Kit.Tip.Hide();Kit.Hide();}Location=new Point(-32000,-32000);host.BoardLeaving();}
+        // 뗐다는 신호를 못 받아도(그사이 다른 프로그램이 앞으로 나왔을 때) 보이지 않는 채로 남지 않는다.
+        leaveTimer=new System.Windows.Forms.Timer{Interval=50};
+        leaveTimer.Tick+=delegate{if((Native.GetAsyncKeyState(0x1B)&0x8000)==0)host.CloseBoard();};leaveTimer.Start();
+      }
+      // 마우스로 가는 글쇠(스페이스바 · Enter)는 누를 때가 아니라 뗄 때 듣는다. 누르는 순간 글쇠가 쓰던 프로그램으로
+      // 돌아가면, 꾹 누른 글쇠가 거기에 이어서 들어간다(동영상이 멈추고 페이지가 넘어간다).
+      Keys armed=Keys.None;bool again=false;
+      // 30번 비트: 앞서부터 눌려 있던 글쇠다. 글상자를 닫은 Esc 를 계속 누르고 있어도 판서까지 끝나지 않게, 되풀이해 오는 것은 듣지 않는다.
+      protected override bool ProcessCmdKey(ref Message m,Keys keys){again=(m.LParam.ToInt64()&0x40000000)!=0;return base.ProcessCmdKey(ref m,keys);}
+      protected override void OnKeyUp(KeyEventArgs e){
+        if(leaving){e.Handled=true;if(e.KeyCode==Keys.Escape||e.KeyCode==Keys.ProcessKey)BeginInvoke((Action)host.CloseBoard);return;}
+        Keys key=armed;armed=Keys.None;
+        if(key==Keys.None||(e.KeyCode!=key&&e.KeyCode!=Keys.ProcessKey)){base.OnKeyUp(e);return;}
+        e.Handled=true;
+        if(writing&&!Busy&&editor==null)Tap("mouse");
+      }
       protected override void OnKeyDown(KeyEventArgs e){
+        if(leaving){e.Handled=true;e.SuppressKeyPress=true;return;}
         Keys key=RealKey(e);
+        if(editing<0&&(key==Keys.Escape||key==Keys.Enter||key==Keys.Space&&!e.Alt&&!e.Control&&!e.Shift)){
+          if(!again){armed=Busy||key==Keys.Escape?Keys.None:key;if(key==Keys.Escape&&writing&&!Busy)StepOut();}
+          e.Handled=true;e.SuppressKeyPress=true;return;
+        }
         if(editing<0&&!e.Alt&&(!e.Control||key==Keys.Y)){
           string act=BoardKit.Key(key);
           if(act!=""){Tap(act);e.Handled=true;e.SuppressKeyPress=true;return;}
@@ -2110,7 +2279,7 @@ namespace BrowserSheriff {
         }
       }
       protected override void Lodge(RichTextBox box){
-        lodging=new LodgeForm();lodging.Owner=this;lodging.Controls.Add(box);
+        lodging=new LodgeForm();lodging.Owner=this;lodging.Controls.Add(box);lodging.Activated+=delegate{Resettle();};
         lodging.Bounds=new Rectangle(editorAt.X+Stage.X,editorAt.Y+Stage.Y,editorAt.Width,editorAt.Height);
         lodging.Show();lodging.Activate();box.Focus();tip=null;
       }
@@ -2125,7 +2294,9 @@ namespace BrowserSheriff {
       protected override Color BackdropAt(Rectangle where_){
         if(ground>0)return ground==3?Color.FromArgb(33,84,66):Color.White;
         if(lodging!=null)return backdrop;
-        Rectangle cut=Rectangle.Intersect(where_,All);backdrop=Color.FromArgb(245,247,240);
+        // 렌즈는 캡처에 담기지 않으므로 원래 크기의 화면에서 그 자리를 찾는다.
+        Rectangle box=Box;float k=Stage.Width/(float)Math.Max(1,box.Width);
+        Rectangle cut=Rectangle.Intersect(Rectangle.Round(new RectangleF((where_.X-box.X)*k,(where_.Y-box.Y)*k,where_.Width*k,where_.Height*k)),All);backdrop=Color.FromArgb(245,247,240);
         if(cut.Width<1||cut.Height<1)return backdrop;
         try{
           using(Bitmap seen=Presenter.Grab(new Rectangle(cut.X+Stage.X,cut.Y+Stage.Y,cut.Width,cut.Height),IntPtr.Zero)){
@@ -2174,13 +2345,13 @@ namespace BrowserSheriff {
         if(!writing)return;
         DropGrab();CloseEditor(true);
         Add(Rectangle.Union(loose,Loose()));
-        writing=false;chosen=-1;tip=null;
-        PassClicks(true);GiveBack();Repaint();host.BoardChanged();
+        writing=false;chosen=-1;tip=null;armed=Keys.None;
+        PassClicks(true);GiveBack();Repaint();if(Kit!=null)Kit.Tuck();host.BoardRested();
       }
       public void Write(){
         if(writing)return;
         IntPtr front=Native.GetForegroundWindow();if(front!=Handle)before=front;
-        writing=true;PassClicks(false);
+        writing=true;armed=Keys.None;PassClicks(false);
         Activate();Focus();Repaint();host.BoardChanged();
       }
       // 조각 내기처럼 다른 창이 글쇠를 가져갔다 끝났을 때 되찾는다.
@@ -2196,7 +2367,7 @@ namespace BrowserSheriff {
           marks.Clear();marks.AddRange(otherMarks);past.Clear();past.AddRange(otherPast);future.Clear();future.AddRange(otherFuture);spare.Clear();
           otherMarks=nowMarks;otherPast=nowPast;otherFuture=nowFuture;
         }
-        ground=next;Write();Flash(BoardKit.Grounds[next]);
+        ground=next;turned=true;Write();Flash(BoardKit.Grounds[next]);
       }
       public void Tap(string act){
         // 칠판을 치워 둔 채 되돌리거나 지우면 무엇이 바뀌는지 보이지 않는다. 먼저 도로 꺼낸다.
@@ -2206,6 +2377,9 @@ namespace BrowserSheriff {
         else if(act=="clear"){if(away)Write();StopGhosts();InkTap("cancel");}
         else if(act=="ground")SetGround((ground+1)%BoardKit.Grounds.Length);
         else if(act=="mouse"){if(writing)Rest();else Write();}
+        else if(act=="wipe"){bool going=writing;StopGhosts();InkTap("cancel");if(going){note="";Rest();}else Write();}
+        else if(Array.IndexOf(BoardKit.Zooms,act)>=0){if(act=="actual")host.BoardZoom(1,false);else host.BoardZoom(Loupe.Step(host.LevelOf(Stage),act=="larger"),true);}
+        else if(act=="screen"){BeginInvoke((Action)host.NextBoard);return;}   // 상자는 자기 단추를 처리하는 중이다
         else if(act=="save")Save();
         else if(act=="fix"){if(Kit!=null)Kit.SetPinned(!Kit.Pinned);}
         else if(act=="close"){BeginInvoke((Action)host.CloseBoard);return;}   // 상자는 자기 단추를 처리하는 중이다. 다 끝난 뒤에 닫는다
@@ -2215,15 +2389,18 @@ namespace BrowserSheriff {
       // 판서까지 담긴 화면을 그대로 저장하고 복사한다. 도구 상자와 포인터 원은 빼고 찍는다.
       void Save(){
         if(saving)return;
-        if(host.Zoomed(Stage)){host.Tell("확대한 동안에는 저장할 수 없습니다. 원래 크기로 돌린 뒤 눌러 주세요");return;}
-        DropGrab();CloseEditor(true);chosen=-1;note="";tip=null;hushed=true;Repaint();Render();
+        // 확대 렌즈는 캡처에 담기지 않는다. 찍는 동안만 렌즈를 걷고 판서도 원래 크기로 돌려놓은 뒤, 찍은 그림에서 보이던 곳을 키운다.
+        float level=Slated?1:sight;Point corner=sightAt;
+        DropGrab();CloseEditor(true);chosen=-1;note="";tip=null;hushed=true;
+        if(level>1.001f)Look(1,Point.Empty);
+        Repaint();Render();
         saving=true;Kit.Hide();host.Shoot(true);
         // 숨긴 것이 화면에서 실제로 사라진 뒤에 찍는다.
         System.Windows.Forms.Timer later=new System.Windows.Forms.Timer{Interval=160};
         later.Tick+=delegate{
           later.Stop();later.Dispose();
           Bitmap shot=null;bool copied=false;string name=null;
-          try{if(!gone)shot=Presenter.Grab(Stage,IntPtr.Zero);}catch{shot=null;}
+          try{if(!gone)shot=Presenter.Grab(Stage,IntPtr.Zero);if(shot!=null&&level>1.001f)shot=Enlarge(shot,level,corner);}catch{if(shot!=null)shot.Dispose();shot=null;}
           saving=false;hushed=false;host.Shoot(false);
           if(gone)return;
           Repaint();
@@ -2235,29 +2412,63 @@ namespace BrowserSheriff {
         };
         later.Start();
       }
+      static Bitmap Enlarge(Bitmap whole,float level,Point corner){
+        using(whole){
+          Bitmap made=new Bitmap(whole.Width,whole.Height);
+          using(Graphics g=Graphics.FromImage(made)){
+            g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+            g.DrawImage(whole,new RectangleF(-corner.X*level,-corner.Y*level,whole.Width*level,whole.Height*level));
+          }
+          return made;
+        }
+      }
       // 끝낼 때. 쓴 것은 버리지 않고 되돌리기에 넣어 돌려준다 — 다시 켜서 ↶ 를 누르면 살아난다.
       static List<Mark[]> Folded(Mark[] now,List<Mark[]> old){
         List<Mark[]> made=new List<Mark[]>(old);if(now.Length>0)made.Add(now);
         if(made.Count>100)made.RemoveRange(0,made.Count-100);
         return made;
       }
-      // 모자이크 조각은 되돌리기에 남은 표시가 계속 쓴다. 치우지 않고 함께 넘긴다.
-      public sealed class Kept {public List<Mark[]> Screen=new List<Mark[]>(),Slate=new List<Mark[]>();public List<Bitmap> Tiles=new List<Bitmap>();}
-      public void Take(Kept kept){past.AddRange(kept.Screen);otherPast.AddRange(kept.Slate);tiles.AddRange(kept.Tiles);}
+      // 판서 한 벌. 모니터마다 따로 간직한다. 모자이크 조각은 되돌리기에 남은 표시가 계속 쓴다. 치우지 않고 함께 넘긴다.
+      public sealed class Kept {
+        public string At="";public Size Size;public int Ground=0;
+        public Mark[] Marks=new Mark[0],OtherMarks=new Mark[0];
+        public List<Mark[]> Past=new List<Mark[]>(),Future=new List<Mark[]>(),OtherPast=new List<Mark[]>(),OtherFuture=new List<Mark[]>();
+        public List<Bitmap> Tiles=new List<Bitmap>();
+        // 되돌리기로 접은 것. 쓴 것이 마지막 걸음이 되어 ↶ 한 번에 나온다.
+        public List<Mark[]> Screen {get{return Ground==0?Folded(Marks,Past):Folded(OtherMarks,OtherPast);}}
+        public List<Mark[]> Slate {get{return Ground==0?Folded(OtherMarks,OtherPast):Folded(Marks,Past);}}
+      }
+      // 두고 온 것을 되돌리기로만 넣는다(다시 켤 때). 되돌리기는 100걸음까지다.
+      public void Take(Kept kept){
+        past.AddRange(kept.Screen);if(past.Count>100)past.RemoveRange(0,past.Count-100);
+        otherPast.AddRange(kept.Slate);if(otherPast.Count>100)otherPast.RemoveRange(0,otherPast.Count-100);
+        tiles.AddRange(kept.Tiles);
+      }
+      // 두고 온 그대로 다시 펼친다(옮겨 온 모니터로 돌아왔을 때). 그 사이 해상도가 바뀌었으면 자리가 어긋나므로 되돌리기로만 넣는다.
+      public void Restore(Kept kept){
+        if(kept.Size!=Stage.Size){Take(kept);return;}
+        ground=kept.Ground;marks.AddRange(kept.Marks);past.AddRange(kept.Past);future.AddRange(kept.Future);
+        otherMarks=kept.OtherMarks;otherPast=kept.OtherPast;otherFuture=kept.OtherFuture;tiles.AddRange(kept.Tiles);
+      }
+      // 옮겨 온 판서에서 도구 · 색 · 굵기와 쓰던 중인지, 글쇠를 돌려줄 창을 이어받는다. 창을 띄우기 전에 부른다.
+      public void Follow(BoardForm old,bool going){
+        tool=old.tool;picking=old.picking;inkIndex=old.inkIndex;spareInk=old.spareInk;heftIndex=old.heftIndex;writing=going;
+        IntPtr front=Native.GetForegroundWindow();before=front==old.Handle?old.before:front;
+      }
       public Kept Finish(){
         Kept kept=new Kept();
         if(gone)return kept;
         try{DropGrab();CloseEditor(true);}catch{}
-        List<Mark[]> now=Folded(marks.ToArray(),past),other=Folded(otherMarks,otherPast);
-        kept.Screen=ground==0?now:other;kept.Slate=ground==0?other:now;
+        kept.At=At;kept.Size=Stage.Size;kept.Ground=ground;kept.Marks=marks.ToArray();kept.Past.AddRange(past);kept.Future.AddRange(future);
+        kept.OtherMarks=otherMarks;kept.OtherPast=otherPast;kept.OtherFuture=otherFuture;
         kept.Tiles.AddRange(tiles);tiles.Clear();
-        GiveBack();gone=true;StopGhosts();
+        GiveBack();gone=true;StopGhosts();if(leaveTimer!=null){leaveTimer.Stop();leaveTimer.Dispose();leaveTimer=null;}
         if(Kit!=null){Kit.Finish();Kit=null;}
         Close();
         if(face!=null)face.Dispose();if(leaf!=null)leaf.Dispose();face=leaf=null;
         return kept;
       }
-      protected override bool ShowWithoutActivation {get{return false;}}
+      protected override bool ShowWithoutActivation {get{return !writing;}}
       // Alt+F4 로 닫아도 같은 길로 끝낸다.
       protected override void OnFormClosing(FormClosingEventArgs e){
         if(!gone){e.Cancel=true;BeginInvoke((Action)host.CloseBoard);return;}
@@ -2271,19 +2482,20 @@ namespace BrowserSheriff {
     protected override CreateParams CreateParams {get{CreateParams p=base.CreateParams;p.ExStyle|=0x80;return p;}}
     protected override void WndProc(ref Message m){if(m.Msg==0x02E0)return;base.WndProc(ref m);}
   }
-  // 판서 도구 상자. 사이드바를 숨겼을 때 나오는 책갈피와 같은 모양이다. 평소에는 화면 오른쪽 끝의 얇은 막대이고,
+  // 판서 도구 상자. 사이드바를 숨겼을 때 나오는 책갈피처럼 움직이지만 모양은 다르다. 평소에는 화면 오른쪽 끝의 연필이고,
   // 마우스를 올리면 펼쳐졌다가 떠나면 숨는다. 고정(압정)을 켜면 늘 펼쳐 둔다. 머리를 위아래로 끌면 자리를 옮긴다.
   sealed class BoxForm:Form {
-    static readonly Color Lime=Color.FromArgb(222,243,155),Deep=Color.FromArgb(16,51,41),Pale=Color.FromArgb(234,247,226);
-    readonly PinForm.BoardForm board;readonly Rectangle room;readonly float s;
-    Glass glass;bool open=true,pinned=false,below=true,done=false;float spot=.06f,button=34;
+    static readonly Color Sun=BoardKit.Tint(BoardKit.Sun),Night=BoardKit.Tint(BoardKit.Night),Milk=BoardKit.Tint(BoardKit.Milk);
+    readonly PinForm.BoardForm board;Rectangle room;readonly float s;
+    Glass glass;bool open=true,pinned=false,below=true,done=false,more=false;      // more: 모니터가 두 대 이상
+    float spot=.06f,button=34;
     // 처음 켰을 때는 펼친 채로 보여 준다. 한 번 들렀다 떠나거나 쓰기 시작하면 숨는다.
     bool greeting=true;
     int hover=-1;bool dragging=false,moved=false;int dragFrom=0;float dragTop=0;string seen="";
     System.Windows.Forms.Timer leaving;
     public TipForm Tip;
     public BoxForm(PinForm.BoardForm owner){
-      board=owner;s=owner.Ratio;room=Screen.FromRectangle(owner.Stage).WorkingArea;
+      board=owner;s=owner.Ratio;
       FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;
       Load();
       leaving=new System.Windows.Forms.Timer{Interval=260};
@@ -2308,7 +2520,8 @@ namespace BrowserSheriff {
     }
     void Save(){try{File.WriteAllText(SpotFile,(pinned?"1":"0")+","+spot.ToString(CultureInfo.InvariantCulture));}catch{}}
     public void Place(){
-      float top,opened,tall;BoardKit.Plan(room.Height/s,spot,out top,out opened,out below,out button);BoardKit.Cells(button,new List<float>(),out tall);
+      room=Screen.FromRectangle(board.Stage).WorkingArea;more=Screen.AllScreens.Length>1;
+      float top,opened,tall;BoardKit.Plan(room.Height/s,spot,out top,out opened,out below,out button,more);BoardKit.Cells(button,new List<float>(),out tall,more);
       float high=open?BoardKit.Head+tall:BoardKit.Head,wide=open?BoardKit.Wide:BoardKit.Thin;if(open)top=opened-(below?0:tall);
       int w=(int)Math.Ceiling(wide*s),h=(int)Math.Ceiling(high*s);
       Bounds=new Rectangle(room.Right-w,room.Top+(int)Math.Round(top*s),w,h);
@@ -2326,13 +2539,19 @@ namespace BrowserSheriff {
         glass.Push(Handle,Bounds.Location,Rectangle.Empty);
       }catch{seen="";}
     }
-    void SetOpen(bool wanted){if(open==wanted)return;open=wanted;hover=-1;if(!wanted)Say(null,0);Place();}
+    void SetOpen(bool wanted){if(open==wanted)return;open=wanted;hover=-1;Say(null,0);Place();}
     public void SetPinned(bool wanted){pinned=wanted;Save();if(wanted)SetOpen(true);Stir();}
-    void Entered(){leaving.Stop();greeting=false;SetOpen(true);}
+    // 마우스를 쓰는 동안에는 스친 것만으로 펼치지 않는다. 쓰던 프로그램의 스크롤 막대가 그 자리에 있다. 연필을 누르면 바로 다시 쓴다.
+    void Entered(){
+      leaving.Stop();
+      // 확대해 두었으면 펼친다. 원래 크기로 돌아갈 단추가 이 안에 있다.
+      if(!open&&!board.Writing&&board.Sight<=1.001f){if(Tip==null||!Tip.Visible)Say("누르면 다시 씁니다 ("+board.Combo+")",42);return;}
+      greeting=false;SetOpen(true);
+    }
     public void Tuck(){greeting=false;if(!pinned&&!Bounds.Contains(Cursor.Position))SetOpen(false);}
     // 단추 이름. 상자 왼쪽에 따로 띄운다.
     void Say(string text,float y){
-      if(text==null){if(Tip!=null)Tip.Hide();return;}
+      if(text==null||done){if(Tip!=null)Tip.Hide();return;}      // 끝낸 뒤에 늦게 온 마우스 신호가 이름표를 새로 띄우면 화면에 남는다
       if(Tip==null){Tip=new TipForm();Tip.Owner=this;}
       Tip.Say(text,Left-(int)(8*s),Top+(int)(y*s),s);
     }
@@ -2340,7 +2559,7 @@ namespace BrowserSheriff {
     float ListTop {get{return below?BoardKit.Head:0;}}
     public List<KeyValuePair<RectangleF,string>> Cells(){
       List<KeyValuePair<RectangleF,string>> made=new List<KeyValuePair<RectangleF,string>>();float tall;
-      if(open)foreach(KeyValuePair<RectangleF,string> cell in BoardKit.Cells(button,new List<float>(),out tall)){
+      if(open)foreach(KeyValuePair<RectangleF,string> cell in BoardKit.Cells(button,new List<float>(),out tall,more)){
         RectangleF r=cell.Key;r.Offset(0,ListTop);made.Add(new KeyValuePair<RectangleF,string>(r,cell.Value));
       }
       return made;
@@ -2355,22 +2574,22 @@ namespace BrowserSheriff {
         if(!moved&&Math.Abs(gone)<=4*s)return;
         moved=true;spot=Math.Max(0,Math.Min(1,(dragTop+gone/s-BoardKit.Edge)/Math.Max(1,room.Height/s-BoardKit.Head-BoardKit.Edge*2)));Place();return;
       }
-      if(!open)Entered();
+      if(!open){Entered();if(!open)return;}
       PointF at=new PointF(e.Location.X/s,e.Location.Y/s);List<KeyValuePair<RectangleF,string>> cells=Cells();int next=-1;
       for(int i=0;i<cells.Count;i++)if(cells[i].Key.Contains(at))next=i;
       if(next==hover)return;
       hover=next;Stir();
-      if(next>=0)Say(BoardKit.Hint(cells[next].Value,pinned,board.Writing,board.Ground),cells[next].Key.Y+cells[next].Key.Height/2);else Say(null,0);
+      if(next>=0)Say(BoardKit.Hint(cells[next].Value,pinned,board.Writing,board.Ground,board.Combo),cells[next].Key.Y+cells[next].Key.Height/2);else Say(null,0);
     }
     protected override void OnMouseDown(MouseEventArgs e){
       if(e.Button!=MouseButtons.Left)return;
       PointF at=new PointF(e.Location.X/s,e.Location.Y/s);
       foreach(KeyValuePair<RectangleF,string> cell in Cells())if(cell.Key.Contains(at)){Say(null,0);greeting=false;board.Tap(cell.Value);return;}
       if(at.Y<HeadTop||at.Y>=HeadTop+BoardKit.Head)return;
-      float opened;bool down;float side;BoardKit.Plan(room.Height/s,spot,out dragTop,out opened,out down,out side);
+      float opened;bool down;float side;BoardKit.Plan(room.Height/s,spot,out dragTop,out opened,out down,out side,more);
       dragging=true;moved=false;dragFrom=Control.MousePosition.Y;
     }
-    void Drop(){dragging=false;if(moved){Save();leaving.Stop();leaving.Start();}else Entered();}
+    void Drop(){dragging=false;if(moved){Save();leaving.Stop();leaving.Start();}else{Say(null,0);board.Write();Entered();}}
     protected override void OnMouseUp(MouseEventArgs e){if(dragging)Drop();}
     // 왼쪽 모서리와 오른쪽 모서리의 둥글기를 따로 준다. 상자는 화면 끝에 붙으므로 왼쪽만 둥글다.
     public static GraphicsPath Round(RectangleF r,float left,float right){
@@ -2387,6 +2606,13 @@ namespace BrowserSheriff {
       path.AddBezier(h,new PointF(r.Left,r.Top+left*k),new PointF(r.Left+left*k,r.Top),a);
       path.CloseFigure();return path;
     }
+    // 상자 머리의 바탕. 바깥쪽(위로 펼치면 아래쪽) 왼쪽 모서리만 둥글다.
+    static GraphicsPath Lid(RectangleF r,float c,bool above){
+      GraphicsPath path=new GraphicsPath();const float k=.45f;
+      if(above){path.AddLine(r.Right,r.Top,r.Right,r.Bottom);path.AddLine(r.Right,r.Bottom,r.Left,r.Bottom);path.AddLine(r.Left,r.Bottom,r.Left,r.Top+c);path.AddBezier(r.Left,r.Top+c,r.Left,r.Top+c*k,r.Left+c*k,r.Top,r.Left+c,r.Top);}
+      else{path.AddLine(r.Left,r.Top,r.Right,r.Top);path.AddLine(r.Right,r.Top,r.Right,r.Bottom);path.AddLine(r.Right,r.Bottom,r.Left+c,r.Bottom);path.AddBezier(r.Left+c,r.Bottom,r.Left+c*k,r.Bottom,r.Left,r.Bottom-c*k,r.Left,r.Bottom-c);}
+      path.CloseFigure();return path;
+    }
     static void Write(Graphics g,string text,RectangleF box,float size,Color ink){
       using(Font face=new Font("Malgun Gothic",size,FontStyle.Bold,GraphicsUnit.Pixel))using(SolidBrush fill=new SolidBrush(ink))
       using(StringFormat middle=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap})
@@ -2395,57 +2621,90 @@ namespace BrowserSheriff {
     void Paint_(Graphics g){
       g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;g.ScaleTransform(s,s);
       float wide=Width/s,high=Height/s;
-      using(GraphicsPath shell=Round(new RectangleF(.5f,.5f,wide-1,high-1),12,0)){
-        using(SolidBrush deep=new SolidBrush(Color.FromArgb(open?245:128,23,59,54)))g.FillPath(deep,shell);
-        using(Pen edge=new Pen(Color.FromArgb(128,255,255,255),1f))g.DrawPath(edge,shell);
-      }
-      RectangleF head=new RectangleF(0,HeadTop,wide,BoardKit.Head);
       if(!open){
-        using(SolidBrush line=new SolidBrush(Color.FromArgb(230,Lime)))using(GraphicsPath bar=Round(new RectangleF(head.X+head.Width/2-1.5f,head.Y+head.Height/2-14,3,28),1.5f,1.5f))g.FillPath(line,bar);
+        // 연필 둘레의 빈 곳도 마우스를 받게 한다(완전히 투명한 점은 마우스가 지나간다). 화면 끝까지 민 마우스가 연필 옆으로 새지 않는다.
+        using(SolidBrush veil=new SolidBrush(Color.FromArgb(1,0,0,0)))g.FillRectangle(veil,0f,0f,wide+1,high+1);
+        BoardKit.PaintPencil(g,!board.Writing);
+        string now=BoardKit.Mode(board.Writing);
+        for(int i=0;i<now.Length;i++)Write(g,now.Substring(i,1),new RectangleF(0,38-now.Length*6.5f+i*13,22,13),11,Night);
         return;
       }
-      Write(g,"✎",new RectangleF(0,head.Y+8,wide,24),19,Lime);
-      Write(g,"판서",new RectangleF(0,head.Y+34,wide,20),13,Pale);
+      RectangleF head=new RectangleF(0,HeadTop,wide,BoardKit.Head);
+      using(GraphicsPath shell=Round(new RectangleF(.5f,.5f,wide-1,high-1),12,0)){
+        using(SolidBrush navy=new SolidBrush(BoardKit.Tint(BoardKit.Navy,247)))g.FillPath(navy,shell);
+        // 머리는 상자의 둥근 모서리를 그대로 따른다(잘라 내기는 가장자리가 거칠어 모양을 따로 만든다).
+        using(GraphicsPath top=Lid(new RectangleF(.5f,below?.5f:head.Y,wide-1,BoardKit.Head-.5f),12,below))using(SolidBrush paper=new SolidBrush(BoardKit.Tint(BoardKit.Paper)))g.FillPath(paper,top);
+        // 막 줄을 긋고 있는 연필
+        using(Pen line=new Pen(BoardKit.Tint(BoardKit.Scrawl),2.4f)){line.StartCap=line.EndCap=LineCap.Round;g.DrawBezier(line,10f,head.Y+45,15f,head.Y+35,20f,head.Y+54,27f,head.Y+45);}
+        GraphicsState keep=g.Save();
+        g.TranslateTransform(28,head.Y+44);g.RotateTransform(52);g.ScaleTransform(.62f,.62f);g.TranslateTransform(-11,-82.5f);BoardKit.PaintPencil(g,!board.Writing);
+        g.Restore(keep);
+        using(Pen edge=new Pen(Color.FromArgb(153,255,255,255),1f))g.DrawPath(edge,shell);
+      }
+      Write(g,BoardKit.Mode(board.Writing),new RectangleF(0,head.Y+47,wide,18),14,Night);
       // 끌어 옮길 수 있다는 표시
-      using(SolidBrush dots=new SolidBrush(Color.FromArgb(90,255,255,255)))for(int i=0;i<3;i++)g.FillEllipse(dots,new RectangleF(wide/2-9+i*7,head.Bottom-18,4,4));
-      List<float> lines=new List<float>();float tall;BoardKit.Cells(button,lines,out tall);
+      using(SolidBrush dots=new SolidBrush(BoardKit.Tint(BoardKit.Navy,102)))for(int i=0;i<3;i++)g.FillEllipse(dots,new RectangleF(wide/2-9+i*7,head.Bottom-14,4,4));
+      List<float> lines=new List<float>();float tall;BoardKit.Cells(button,lines,out tall,more);
       using(SolidBrush thin=new SolidBrush(Color.FromArgb(64,255,255,255))){
         foreach(float y in lines)g.FillRectangle(thin,12f,ListTop+y,wide-24,1f);
-        g.FillRectangle(thin,12f,below?ListTop:head.Y,wide-24,1f);
       }
       List<KeyValuePair<RectangleF,string>> cells=Cells();
       for(int i=0;i<cells.Count;i++)PaintCell(g,cells[i].Key,cells[i].Value,i==hover);
     }
     void PaintCell(Graphics g,RectangleF r,string act,bool over){
+      if(act=="screen"||Array.IndexOf(BoardKit.Wides,act)>=0){
+        // 지금 누를 만한 쪽을 가장 밝게 둔다: 쓰는 동안에는 ‘마우스’(크림색), 쉬는 동안에는 ‘다시 쓰기’(노랑).
+        bool first=act=="mouse",arrow=first&&board.Writing;string word=BoardKit.Label(act,board.Writing);
+        Color back=first?BoardKit.Tint(board.Writing?BoardKit.Milk:BoardKit.Sun,over?255:230):Color.FromArgb(over?77:41,255,255,255),face=first?Night:Milk;
+        using(GraphicsPath chip=Round(r,8,8))using(SolidBrush fill=new SolidBrush(back))g.FillPath(fill,chip);
+        if(arrow)Trace(g,BoardKit.Art("mouse"),new RectangleF(r.X+7,r.Y,16,r.Height),face);
+        Write(g,word,arrow?new RectangleF(r.X+20,r.Y,r.Width-22,r.Height):r,first?13:11,face);return;
+      }
+      if(Array.IndexOf(BoardKit.Zooms,act)>=0){
+        bool middle=act=="actual",grown=middle&&board.Level!="1.0×";
+        using(GraphicsPath chip=Round(r,8,8))using(SolidBrush fill=new SolidBrush(grown?BoardKit.Tint(BoardKit.Sun,over?255:230):Color.FromArgb(over?77:41,255,255,255)))g.FillPath(fill,chip);
+        Write(g,middle?board.Level:act=="smaller"?"−":"+",r,middle?10.5f:17,grown?Night:board.IsDim(act)?Color.FromArgb(89,Milk):Milk);return;
+      }
       int n=InkKit.Number(act);bool on=board.IsOn(act)||act=="fix"&&pinned;
       if(n>=0&&act[0]=='c'){
         using(GraphicsPath chip=Round(r,5,5)){
           using(SolidBrush fill=new SolidBrush(InkKit.Inks[n]))g.FillPath(fill,chip);
-          using(Pen edge=new Pen(on?Lime:Color.FromArgb(over?230:77,255,255,255),on?3f:1f))g.DrawPath(edge,chip);
+          using(Pen edge=new Pen(on?Sun:Color.FromArgb(over?230:77,255,255,255),on?3f:1f))g.DrawPath(edge,chip);
         }
+        // 노란색을 골랐을 때도 테두리가 갈리게 안쪽에 남색 줄을 하나 더 긋는다.
+        if(on)using(GraphicsPath gap=Round(new RectangleF(r.X+2,r.Y+2,r.Width-4,r.Height-4),3,3))using(Pen inner=new Pen(Night,1.2f))g.DrawPath(inner,gap);
         if(n==InkKit.CustomIndex)Write(g,"+",r,12,Color.White);
         return;
       }
-      if(on||over)using(GraphicsPath chip=Round(r,8,8))using(SolidBrush fill=new SolidBrush(on?Lime:Color.FromArgb(51,255,255,255)))g.FillPath(fill,chip);
-      Color ink=on?Deep:board.IsDim(act)?Color.FromArgb(89,Pale):Pale;
+      if(on||over)using(GraphicsPath chip=Round(r,8,8))using(SolidBrush fill=new SolidBrush(on?Sun:Color.FromArgb(51,255,255,255)))g.FillPath(fill,chip);
+      Color ink=on?Night:board.IsDim(act)?Color.FromArgb(89,Milk):Milk;
       if(n>=0&&act[0]=='h'){
         float dot=new float[]{2,4,6}[n];
         using(SolidBrush fill=new SolidBrush(ink))g.FillEllipse(fill,new RectangleF(r.X+r.Width/2-dot,r.Y+r.Height/2-dot,dot*2,dot*2));
         return;
       }
       float[][] art=BoardKit.Art(act);
-      if(art!=null){
-        float side=Math.Min(20,r.Height-4),k=side/24,x=r.X+r.Width/2-side/2,y=r.Y+r.Height/2-side/2;
-        foreach(float[] part in art){
-          PointF[] q=new PointF[(part.Length-1)/2];
-          for(int i=0;i<q.Length;i++)q[i]=new PointF(x+part[1+i*2]*k,y+part[2+i*2]*k);
-          if(part[0]>0)using(SolidBrush fill=new SolidBrush(ink))g.FillPolygon(fill,q);
-          else using(Pen pen=new Pen(ink,1.8f)){pen.StartCap=pen.EndCap=LineCap.Round;pen.LineJoin=LineJoin.Round;g.DrawLines(pen,q);}
+      if(art!=null){Trace(g,art,r,ink);return;}
+      if(n>=0&&InkKit.Tools[n].Length==0){
+        InkPaint.Icon(g,n,Rectangle.Round(new RectangleF(r.X+r.Width/2-(n==13?15:12),r.Y+r.Height/2-12,24,24)),ink);
+        if(n==13){
+          RectangleF disc=new RectangleF(r.X+r.Width/2+2,r.Y+r.Height/2-1,12,12);
+          using(SolidBrush fill=new SolidBrush(on?Night:Sun))g.FillEllipse(fill,disc);
+          Write(g,"1",disc,9,on?Sun:Night);
         }
         return;
       }
-      if(n>=0&&InkKit.Tools[n].Length==0){InkPaint.Icon(g,n,Rectangle.Round(new RectangleF(r.X+r.Width/2-12,r.Y+r.Height/2-12,24,24)),ink);return;}
       Write(g,n>=0?InkKit.Tools[n]:act=="pick"?"↖":act=="undo"?"↶":act=="redo"?"↷":act=="clear"?"⌫":"✕",r,15,ink);
+    }
+    // 24칸짜리 그림(BoardKit.Art)을 네모 가운데에 그린다.
+    static void Trace(Graphics g,float[][] art,RectangleF r,Color ink){
+      float side=Math.Min(20,r.Height-4),k=side/24,x=r.X+r.Width/2-side/2,y=r.Y+r.Height/2-side/2;
+      foreach(float[] part in art){
+        PointF[] q=new PointF[(part.Length-1)/2];
+        for(int i=0;i<q.Length;i++)q[i]=new PointF(x+part[1+i*2]*k,y+part[2+i*2]*k);
+        if(part[0]>0)using(SolidBrush fill=new SolidBrush(ink))g.FillPolygon(fill,q);
+        else using(Pen pen=new Pen(ink,1.8f)){pen.StartCap=pen.EndCap=LineCap.Round;pen.LineJoin=LineJoin.Round;g.DrawLines(pen,q);}
+      }
     }
     public void Finish(){
       if(done)return;
@@ -2474,7 +2733,7 @@ namespace BrowserSheriff {
             using(Graphics g=Graphics.FromImage(glass.Face))using(StringFormat centre=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap}){
               g.Clear(Color.FromArgb(0,0,0,0));g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
               RectangleF all=new RectangleF(0,0,glass.Wide,glass.Tall);
-              using(GraphicsPath pill=BoxForm.Round(all,9*s,9*s))using(SolidBrush back=new SolidBrush(Color.FromArgb(245,23,59,54)))g.FillPath(back,pill);
+              using(GraphicsPath pill=BoxForm.Round(all,9*s,9*s))using(SolidBrush back=new SolidBrush(BoardKit.Tint(BoardKit.Navy,245)))g.FillPath(back,pill);
               using(SolidBrush ink=new SolidBrush(Color.White))g.DrawString(text,face,ink,all,centre);
             }
           }
@@ -2487,13 +2746,21 @@ namespace BrowserSheriff {
     protected override void OnFormClosed(FormClosedEventArgs e){if(glass!=null)glass.Dispose();glass=null;base.OnFormClosed(e);}
   }
   sealed class SnipForm:Form {
-    readonly Bitmap shot;
+    readonly Bitmap shot;readonly Rectangle stage;
     Point? origin;Point current;
     public Action<Rectangle> Done;public Action Cancelled;
     public SnipForm(Bitmap image,Rectangle area){
-      shot=image;
+      shot=image;stage=area;
       FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;DoubleBuffered=true;
       StartPosition=FormStartPosition.Manual;Bounds=area;Cursor=Cursors.Cross;KeyPreview=true;
+    }
+    // WM_DPICHANGED: 배율이 서로 다른 모니터를 한 창으로 덮으면 윈도우가 창을 제 배율에 맞춰 키우거나 줄인다.
+    // 그러면 멈춘 화면이 늘어나 보이고 고른 자리와 다른 곳이 잘렸다. 크기는 우리가 정한다.
+    protected override void WndProc(ref Message m){if(m.Msg==0x02E0)return;base.WndProc(ref m);}
+    // 보이는 네모(창 좌표)를 그림의 픽셀로. 창이 그림과 다른 크기가 되어도 눈에 보인 대로 자르고, 그림 밖으로 나간 몫은 뺀다.
+    public static Rectangle Pixels(Rectangle box,Size window,Size image){
+      float x=image.Width/(float)Math.Max(1,window.Width),y=image.Height/(float)Math.Max(1,window.Height);
+      return Rectangle.Intersect(Rectangle.FromLTRB((int)Math.Round(box.Left*x),(int)Math.Round(box.Top*y),(int)Math.Round(box.Right*x),(int)Math.Round(box.Bottom*y)),new Rectangle(0,0,image.Width,image.Height));
     }
     Rectangle Selection {
       get{
@@ -2531,8 +2798,12 @@ namespace BrowserSheriff {
       using(SolidBrush ink=new SolidBrush(Color.White)){
         string guide=" 끌어서 화면 조각을 고르세요 · 고르면 바로 핀으로 붙습니다 · Esc 또는 오른쪽 클릭 취소 ";
         SizeF size=e.Graphics.MeasureString(guide,face);
-        e.Graphics.FillRectangle(back,40,40,size.Width,size.Height);
-        e.Graphics.DrawString(guide,face,ink,40,40);
+        // 모니터마다 적는다. 맨 왼쪽 모니터에만 적으면 다른 모니터를 보는 사람은 화면이 왜 어두워졌는지 모른다.
+        foreach(Screen one in Screen.AllScreens){
+          int x=one.Bounds.Left-stage.Left+40,y=one.Bounds.Top-stage.Top+40;
+          e.Graphics.FillRectangle(back,x,y,size.Width,size.Height);
+          e.Graphics.DrawString(guide,face,ink,x,y);
+        }
       }
     }
     protected override void OnMouseDown(MouseEventArgs e){
@@ -2549,7 +2820,7 @@ namespace BrowserSheriff {
     protected override void OnMouseUp(MouseEventArgs e){
       if(e.Button!=MouseButtons.Left)return;
       Rectangle box=Selection;
-      if(box.Width>=6&&box.Height>=6){if(Done!=null)Done(box);}
+      if(origin.HasValue&&box.Width>=6&&box.Height>=6){if(Done!=null)Done(Pixels(box,ClientSize,new Size(shot.Width,shot.Height)));}
       else if(Cancelled!=null)Cancelled();
     }
     protected override void OnKeyDown(KeyEventArgs e){
@@ -2565,6 +2836,8 @@ namespace BrowserSheriff {
   // SetWindowDisplayAffinity 를 걸지 않는다. 카메라를 열지 못하면 Ready 가 오지 않고,
   // 그것을 본 확장이 예전처럼 영상 안에 동그라미를 합쳐 넣는다(둘 다 뜨는 일이 없다).
   sealed class CameraForm:Form {
+    // WM_DPICHANGED (PointerWindow 의 설명)
+    protected override void WndProc(ref Message m){if(m.Msg==0x02E0)return;base.WndProc(ref m);}
     static string SpotFile{get{return Path.Combine(Presenter.Box,"camera-spot.txt");}}
     Windows.Media.Capture.MediaCapture capture;
     Windows.Media.Capture.Frames.MediaFrameReader reader;
@@ -2698,6 +2971,8 @@ namespace BrowserSheriff {
     }
   }
   sealed class BadgeForm:Form {
+    // WM_DPICHANGED (PointerWindow 의 설명)
+    protected override void WndProc(ref Message m){if(m.Msg==0x02E0)return;base.WndProc(ref m);}
     public Action<string> Pressed;
     readonly Label clock=new Label(),note=new Label();
     readonly Button pause=new Button(),stop=new Button(),cancel=new Button();
@@ -2853,6 +3128,8 @@ namespace BrowserSheriff {
     NotifyIcon tray;HelpForm help;Label helpBody;PointerWindow pointer;SpotlightWindow spot;
     System.Windows.Forms.Timer timer;
     Native.Hook mouseCallback,keyCallback;IntPtr mouseHook,keyHook;
+    // quiet: 판서만 켠 채 확대하려고 조용히 켠 확대 화면. 포인터 원 · 훅이 없고 ‘발표 중’ 으로 치지 않는다. 판서를 끝내면 함께 꺼지고, 펜만 내려놓으면 확대는 남는다.
+    bool quiet=false;long zoomedAt=0;
     bool active=false,initialized=false;bool exiting=false;bool focus=false;int focusRadius=170; RegisteredWaitHandle activationWait;
     // 모니터마다 렌즈 하나(키는 Screen.DeviceName). 배율도 렌즈가 따로 들고 있어 모니터별로 독립이다.
     readonly System.Collections.Generic.Dictionary<string,ZoomLens> lenses=new System.Collections.Generic.Dictionary<string,ZoomLens>();
@@ -2995,6 +3272,7 @@ namespace BrowserSheriff {
         if(board!=null){
           bool there=false;foreach(Screen screen in Screen.AllScreens)if(screen.Bounds==board.Stage)there=true;
           if(!there){CloseBoard();Tell("디스플레이가 바뀌어 판서를 끝냈습니다 · 다시 켜서 ↶ 를 누르면 살아납니다");}
+          else if(board.Kit!=null)board.Kit.Place();      // 작업 표시줄 자리와 ‘다른 모니터’ 단추를 다시 맞춘다
         }
         if(!active)return;
         Stop();
@@ -3025,7 +3303,7 @@ namespace BrowserSheriff {
         +"단축키는 사이드바 ‘발표 → 단축키 안내 · 바꾸기’ 에서 바꿉니다.\n"
         +"핀 위에서 휠 크기, Ctrl+휠 투명도, 오른쪽 클릭 메뉴, Esc 닫기.\n"
         +"✎ 그리기(d): 펜 p · 선 l · 화살표 a · 원 o · 사각형 r ·\n모자이크 m · 글자 t · 클릭 표시 c · 지우개 e ·\n고르기 v · 되돌리기 z\n"
-        +"\n[화면에 판서하기] "+combos["board"].Label+"\n화면에 바로 씁니다. 도구 상자는 오른쪽 끝 막대에 마우스를\n올리면 나오고, 압정을 누르면 고정됩니다. Esc 마우스 쓰기\n"
+        +"\n[화면에 판서하기] "+combos["board"].Label+"\n화면에 바로 씁니다. 도구 상자는 오른쪽 끝 연필에 마우스를\n올리면 나오고, 압정을 누르면 고정됩니다.\n화면을 넘기거나 프로그램을 바꿀 때는 맨 위의 ‘마우스’(스페이스바)나 ‘지우고 마우스’,\n다시 쓸 때는 화면 끝의 연필을 누릅니다.\n켜 둔 동안에는 Alt+A 를 누를 때마다 쓰기와 마우스를 오가고, 쓰는 중의 Esc 는 판서를 끝냅니다.\n확대하며 쓰기: 상자의 − 1.0× + 또는 Control + Alt + 휠. 발표를 켜지 않아도 됩니다. 쓰기 시작하면 화면이 그 자리에 멈춥니다.\n"
         +"\n[모니터가 여러 대일 때]\n화면 확대·집중 모드·포인터 원·화면 조각 핀은 모든\n"
         +"모니터에서 됩니다. 확대는 커서가 있는 모니터에만 걸리고\n모니터마다 배율이 따로입니다. "
         +"화면 녹화·업로드·계정 연결은 없습니다.";
@@ -3074,25 +3352,74 @@ namespace BrowserSheriff {
       }
     }
     void HotKey(int id){
+      if(id==SwapId){SwapBoard();return;}
       string name=(id>=1&&id<=Keys2.All.Length)?Keys2.All[id-1]:null;
-      if(name=="present"){if(active)Stop();else{Start();if(active)help.Hide();}}
+      if(name=="present"){if(active&&!quiet)Stop();else{Start();if(active)help.Hide();}}
       else if(name=="focus")ToggleFocus();
       else if(name=="snip")BeginSnip();
       else if(name=="clip")PinClipboard();
       else if(name=="clear")ClearPins();
       else if(name=="unlock")ThroughPins();
-      else if(name=="board")ToggleBoard();
+      else if(name=="board")SwitchBoard();
     }
     void Start(){
-      if(active)return;
+      if(active&&!quiet)return;
+      if(quiet){Promote();return;}
       if(!Native.MagInitialize()){MessageBox.Show("확대를 초기화하지 못했습니다. 64비트 Windows 10/11에서 실행하세요.");return;}initialized=true;
       if(!StartHooks()){Stop();MessageBox.Show("전역 마우스 입력을 연결하지 못했습니다.");return;}
       pointer=new PointerWindow();pointer.Ink=Colour(ringHex);pointer.Wear(ringSpan,false);pointer.Show();active=true;focus=false;
       lastX=int.MinValue;lastY=int.MinValue;drawnRadius=-1;viewDirty=true;trayText="";
-      timer=new System.Windows.Forms.Timer{Interval=16};timer.Tick+=delegate{UpdateView();};timer.Start();UpdateView();PublishState();
+      StartTimer();UpdateView();PublishState();
+    }
+    void StartTimer(){timer=new System.Windows.Forms.Timer{Interval=16};timer.Tick+=delegate{UpdateView();};timer.Start();}
+    // 판서로 확대해 둔 채 발표를 켰다. 렌즈는 이미 돌고 있으니 훅과 포인터 원만 더한다.
+    void Promote(){
+      if(!StartHooks()){StopHooks();MessageBox.Show("전역 마우스 입력을 연결하지 못했습니다.");return;}
+      quiet=false;pointer=new PointerWindow();pointer.Ink=Colour(ringHex);pointer.Wear(ringSpan,false);pointer.Show();
+      SettleBoard();viewDirty=true;UpdateView();PublishState();
+    }
+    bool StartQuiet(){
+      if(!Native.MagInitialize()){Tell("이 화면에서는 확대를 쓸 수 없습니다");return false;}
+      initialized=true;active=true;quiet=true;focus=false;
+      lastX=int.MinValue;lastY=int.MinValue;drawnRadius=-1;viewDirty=true;trayText="";
+      StartTimer();return true;
+    }
+    // 판서 중의 확대. aim 이면(상자의 단추) 쓰기 시작할 때까지 화면이 마우스를 따라간다.
+    public float LevelOf(Rectangle stage){foreach(ZoomLens lens in lenses.Values)if(lens.Area==stage)return lens.Level;return 1f;}
+    public void BoardWheel(int delta){if(board!=null&&delta!=0)BoardZoom(LevelOf(board.Stage)+(delta>0?.1f:-.1f),false);}
+    public void BoardZoom(float wanted,bool aim){
+      if(board==null||board.Busy||snipper!=null||snipping||shooting)return;
+      if(board.Slated){board.Say(BoardKit.Slate);return;}
+      float from=LevelOf(board.Stage),next=(float)Math.Round(Math.Max(1,Math.Min(Loupe.Most,wanted))*10)/10;
+      zoomedAt=Environment.TickCount64;
+      if(Math.Abs(next-from)<.01f)return;
+      if(!active&&!StartQuiet())return;
+      board.Settled();
+      Rectangle stage=board.Stage;Point mouse=Cursor.Position;
+      if(aim||next<=1)held=null;
+      else if(held.HasValue)held=new Point(stage.X+(int)Math.Round(Loupe.Hold(held.Value.X-stage.X,mouse.X-stage.X,from,next,stage.Width)),
+                                           stage.Y+(int)Math.Round(Loupe.Hold(held.Value.Y-stage.Y,mouse.Y-stage.Y,from,next,stage.Height)));
+      SetLevel(Screen.FromRectangle(stage),next,held??mouse);
+      if(LevelOf(stage)!=next){SyncBoard();return;}      // 렌즈를 만들지 못했다(까닭은 SetLevel 이 알렸다)
+      viewDirty=true;UpdateView();
+      string label=next.ToString("0.0",CultureInfo.InvariantCulture)+"×";
+      board.Say(next<=1?"원래 크기":aim?label+" · 쓸 곳으로 마우스를 옮긴 뒤 쓰세요":label);
+    }
+    // 쓰기 시작했다. 여기서부터 화면을 붙들어 둔다. 펜을 따라 화면이 흐르면 글씨를 쓸 수 없다.
+    public void Grip(Point at){
+      if(!active||board==null||!board.Writing||held.HasValue||LevelOf(board.Stage)<=1.001f)return;
+      held=at;viewDirty=true;UpdateView();
+    }
+    // 판서가 렌즈와 같은 곳을 보게 한다.
+    // Esc 를 누르고 있는 동안. 판서로 켠 확대 화면도 함께 걷는다. 나머지는 뗄 때 CloseBoard 가 한다.
+    public void BoardLeaving(){if(quiet)ClearZooms();}
+    void SyncBoard(){
+      if(board==null||shooting)return;
+      foreach(ZoomLens lens in lenses.Values)if(active&&snipper==null&&!snipping&&lens.Area==board.Stage&&lens.Level>1.001f&&lens.Visible){board.Look(lens.Level,lens.Corner);return;}
+      board.Look(1,Point.Empty);
     }
     bool StartHooks(){
-      bool ok=false;
+      bool ok=false;boardHeld=false;
       ManualResetEvent ready=new ManualResetEvent(false);
       hookThread=new Thread(delegate(){
         hookThreadId=Native.GetCurrentThreadId();
@@ -3131,6 +3458,7 @@ namespace BrowserSheriff {
       if(focus&&shift){focusRadius=Math.Max(70,Math.Min(460,focusRadius+(delta>0?12:-12)));UpdateView();return;}
       Native.Point p;if(!Native.GetCursorPos(out p))return;
       Point at=new Point(p.X,p.Y);Screen here=Screen.FromPoint(at);
+      if(board!=null&&board.Writing&&board.Stage==here.Bounds){BoardWheel(delta);return;}
       SetLevel(here,(float)Math.Round(Math.Max(1,Math.Min(4,LevelAt(here)+(delta>0?.1f:-.1f)))*10)/10,at);
       viewDirty=true;UpdateView();
     }
@@ -3171,9 +3499,9 @@ namespace BrowserSheriff {
       foreach(ZoomLens lens in lenses.Values)lens.LeaveOut(wanted);
     }
     int LayerOf(IntPtr window){
-      if(spot!=null&&spot.IsHandleCreated&&spot.Handle==window)return 0;
+      if(spot!=null&&spot.IsHandleCreated&&spot.Handle==window)return 2;
       if(pointer!=null&&pointer.IsHandleCreated&&pointer.Handle==window)return 3;
-      if(board!=null&&board.IsHandleCreated&&board.Handle==window)return 2;
+      if(board!=null&&board.IsHandleCreated&&board.Handle==window)return 0;
       foreach(PinForm pin in pins)if(!pin.IsDisposed&&pin.IsHandleCreated&&pin.Handle==window)return 1;
       return 4;
     }
@@ -3185,14 +3513,16 @@ namespace BrowserSheriff {
         if(ours.Remove(window)){windows.Add(window);layers.Add(LayerOf(window));}
       foreach(IntPtr window in ours){windows.Add(window);layers.Add(LayerOf(window));}   // 훑는 사이 자리가 바뀌어 놓친 것
     }
-    // 겹침 순서를 아래에서 위로 다시 쌓는다(덮개 → 핀 → 포인터 원 → 카메라 → 녹화 표시기). BringToFront 는 창을 활성화하므로 쓰지 않는다.
+    // 겹침 순서를 아래에서 위로 다시 쌓는다(판서 → 핀 → 집중 덮개 → 포인터 원 → 카메라 · 녹화 표시기 · 도구 상자). BringToFront 는 창을 활성화하므로 쓰지 않는다.
     // 핀끼리는 지금 앞뒤를 그대로 둔다. 맨 아래에 놓인 창을 돌려준다.
+    // 0x0200(SWP_NOOWNERZORDER): 도구 상자는 판서에 딸린 창이다. 이것이 없으면 하나를 옮길 때 다른 하나가 딸려 와, 판서가 핀을 덮는다.
+    const uint Quietly=0x0213;             // 크기 · 자리 · 활성 창은 그대로
     IntPtr RaiseOurs(){
       List<IntPtr> windows;List<int> layers;Stacked(out windows,out layers);
       IntPtr lowest=IntPtr.Zero;
       foreach(int i in InkShape.Restack(layers)){
         if(lowest==IntPtr.Zero)lowest=windows[i];
-        Native.SetWindowPos(windows[i],new IntPtr(-1),0,0,0,0,0x0013);
+        Native.SetWindowPos(windows[i],new IntPtr(-1),0,0,0,0,Quietly);
       }
       return lowest;
     }
@@ -3204,9 +3534,9 @@ namespace BrowserSheriff {
       List<IntPtr> windows;List<int> layers;Stacked(out windows,out layers);
       if(InkShape.Tidy(layers))return;
       long now=Environment.TickCount64;if(now<orderAgain)return;orderAgain=now+100;   // 창이 말을 듣지 않아도 프레임마다 매달리지 않는다
-      int dim=layers.IndexOf(0),under=layers.LastIndexOf(1);
-      if(dim>=0&&dim<under)Native.SetWindowPos(windows[dim],windows[under],0,0,0,0,0x0013);   // 덮개는 맨 아래 핀 바로 밑으로
-      foreach(int i in InkShape.Restack(layers))if(layers[i]>=2)Native.SetWindowPos(windows[i],new IntPtr(-1),0,0,0,0,0x0013);
+      int desk=layers.IndexOf(0),under=layers.LastIndexOf(1);
+      if(desk>=0&&desk<under)Native.SetWindowPos(windows[desk],windows[under],0,0,0,0,Quietly);   // 판서는 맨 아래 핀 바로 밑으로
+      foreach(int i in InkShape.Restack(layers))if(layers[i]>=2)Native.SetWindowPos(windows[i],new IntPtr(-1),0,0,0,0,Quietly);
     }
     // 렌즈를 우리 표시들 바로 밑에 끼워 넣는다. 맨 위로 올렸다가 표시들을 다시 올리면 그 찰나에 렌즈가 핀을 덮어 깜박인다
     // (사용자 보고: 확대 중 핀이 깜박임. 실측: 렌즈가 핀 위에 있던 순간이 3초에 2,702번). 이렇게 하면 렌즈가 표시들 위로 가는 순간이 없다.
@@ -3250,7 +3580,9 @@ namespace BrowserSheriff {
       if(AnyZoom()||focus){ClearZooms();SetFocusMode(false);viewDirty=true;UpdateView();}
       else Stop();
     }
+    bool boardHeld=false;      // 훅에는 꾹 누른 글쇠가 되풀이해 온다. 뗄 때까지 한 번만 듣지 않으면 쓰기와 마우스가 잇달아 뒤집힌다
     IntPtr KeyHook(int code,IntPtr message,IntPtr data){
+      if(code>=0&&(message.ToInt32()==0x101||message.ToInt32()==0x105)&&Marshal.ReadInt32(data)==combos["board"].Key)boardHeld=false;
       if(snipper!=null||snipping)return Native.CallNextHookEx(keyHook,code,message,data);
       if(code>=0&&active&&message.ToInt32()==0x100){
         int key=Marshal.ReadInt32(data);
@@ -3266,7 +3598,7 @@ namespace BrowserSheriff {
         if(combos["clip"].Matches(mods,key)){Dispatch(PinClipboard);return new IntPtr(1);}
         if(combos["clear"].Matches(mods,key)){Dispatch(ClearPins);return new IntPtr(1);}
         if(combos["unlock"].Matches(mods,key)){Dispatch(ThroughPins);return new IntPtr(1);}
-        if(combos["board"].Matches(mods,key)){Dispatch(ToggleBoard);return new IntPtr(1);}
+        if(combos["board"].Matches(mods,key)){if(!boardHeld){boardHeld=true;Dispatch(SwitchBoard);}return new IntPtr(1);}
         if(key==0x1B){
           // 핀을 고른 상태의 Esc 는 그 핀 하나만 닫는다. 여기서 삼키면 핀마다 닫을 길이 없다.
           if(Form.ActiveForm is PinForm||Form.ActiveForm is LodgeForm)return Native.CallNextHookEx(keyHook,code,message,data);
@@ -3279,7 +3611,7 @@ namespace BrowserSheriff {
     void ToggleFocus(){
       // 집중 모드는 화면을 키워야 그릴 수 있다. 발표를 먼저 켜고 이어서 집중 모드로 들어간다.
       // 예전에는 여기서 막는 경고창을 띄웠고, 그 창이 트레이 조작을 전부 삼켰다.
-      if(!active){Start();if(!active)return;SetFocusMode(true);UpdateView();return;}
+      if(!active||quiet){Start();if(!active||quiet)return;SetFocusMode(true);UpdateView();return;}
       SetFocusMode(!focus);UpdateView();
     }
     void SetFocusMode(bool wanted){
@@ -3293,6 +3625,8 @@ namespace BrowserSheriff {
     void UpdateView(){
       // 조각을 내는 동안에는 발표 표시를 숨겨 둔다. 여기서 막지 않으면 다음 틱에 도로 올라온다.
       if(!active||snipper!=null||snipping||shooting)return;Native.Point p;if(!Native.GetCursorPos(out p))return;
+      // 원래 크기로 돌아온 채 잠시 지나면 조용히 켠 확대를 끈다.
+      if(quiet&&!AnyZoom()&&Environment.TickCount64-zoomedAt>2000){Stop();return;}
       KeepLenses();KeepOrder();
       if(!viewDirty&&p.X==lastX&&p.Y==lastY&&focus==drawnFocus&&focusRadius==drawnRadius)return;
       viewDirty=false;lastX=p.X;lastY=p.Y;drawnFocus=focus;drawnRadius=focusRadius;
@@ -3301,31 +3635,33 @@ namespace BrowserSheriff {
       Screen here=Screen.FromPoint(new Point(p.X,p.Y));
       Rectangle stage=here.Bounds;
       // 집중 모드에서는 포인터 원이 밝은 구멍의 테두리가 된다. 핀 위에서도 어디를 가리키는지 보인다.
-      pointer.Wear(focus?focusRadius*2+PointerWindow.Frame:ringSpan,focus);
-      if(!pointer.Visible)pointer.Show();
+      if(pointer!=null){pointer.Wear(focus?focusRadius*2+PointerWindow.Frame:ringSpan,focus);if(!pointer.Visible)pointer.Show();}
       if(spot!=null&&!spot.Visible)spot.Show();
       if(spot!=null)spot.Cover(stage);
       // 커서가 있는 모니터의 렌즈만 커서를 따라간다. 다른 모니터의 렌즈는 배율과 보던 자리를 그대로 둔다(모니터별 독립).
       float zoom=LevelAt(here);ZoomLens lens;
-      Point look=new Point(p.X,p.Y),ring=look;
-      // 확대한 채 판서하는 동안에는 화면을 붙들어 둔다. 펜을 따라 화면이 흐르면 쓴 것과 어긋난다.
-      if(zoom>1.001f&&board!=null&&board.Writing&&board.Stage==stage){if(!held.HasValue)held=look;look=held.Value;if(focus)ring=look;}else held=null;
+      Point look=new Point(p.X,p.Y),at=look;
+      // 확대한 채 쓰기 시작했으면(Grip) 화면을 붙들어 둔다. 판서하는 모니터를 떠난 동안에도 붙든 자리는 그대로다.
+      if(board==null||!board.Writing||LevelOf(board.Stage)<=1.001f)held=null;
+      else if(board.Stage==stage&&held.HasValue)look=held.Value;
       if(zoom>1.001f&&lenses.TryGetValue(here.DeviceName,out lens))lens.Look(zoom,look);
-      pointer.Location=new Point(ring.X-pointer.Half,ring.Y-pointer.Half);
-      if(spot!=null)spot.Focus(look,focusRadius);
+      SyncBoard();
+      // 화면을 붙들어 두었어도 원과 구멍은 마우스를 따라간다. 덮개가 판서보다 위라, 붙든 자리에 두면 쓰는 곳이 어둡다.
+      if(pointer!=null)pointer.Location=new Point(at.X-pointer.Half,at.Y-pointer.Half);
+      if(spot!=null)spot.Focus(at,focusRadius);
       // 트레이 글씨는 셸에 알림을 보내는 호출이다. 바뀔 때만 건드린다.
       string wanted="다있쌤 "+zoom.ToString("0.0")+"×"+(focus?" · 집중":"")+" · Esc 종료 · "+combos["focus"].Label+" 집중";
       if(trayText!=wanted){trayText=wanted;tray.Text=wanted;}
     }
     void Stop(){
-      active=false;if(timer!=null){timer.Stop();timer.Dispose();timer=null;}
+      active=false;quiet=false;held=null;if(timer!=null){timer.Stop();timer.Dispose();timer=null;}
       StopHooks();
       // 렌즈는 MagUninitialize 전에 치운다. 그 뒤에는 Magnifier 창 클래스가 사라진다.
       foreach(ZoomLens lens in lenses.Values){lens.Close();lens.Dispose();}lenses.Clear();lensLeave=new IntPtr[0];
       if(initialized){Native.MagUninitialize();initialized=false;}
       if(pointer!=null){pointer.Close();pointer.Dispose();pointer=null;}
       if(spot!=null){spot.Close();spot.Dispose();spot=null;}focus=false;
-      PlacePins();
+      SyncBoard();PlacePins();
       if(tray!=null)tray.Text="다있쌤 · 발표";
       PublishState();
     }
@@ -3335,7 +3671,7 @@ namespace BrowserSheriff {
       int through=0;foreach(PinForm pin in pins)if(pin.Through)through++;
       try{
         File.WriteAllText(StateFile,JsonSerializer.Serialize(new{
-          presenting=active,focus=focus,pins=pins.Count,through=through,hotkeys=active?4:0,keys=Keys2.Text(combos),board=board!=null,boardKey=combos["board"].Text(),badge=badge!=null&&!badge.IsDisposed,
+          presenting=active&&!quiet,focus=focus,pins=pins.Count,through=through,hotkeys=active&&!quiet?4:0,keys=Keys2.Text(combos),board=board!=null&&board.Writing,boardKey=combos["board"].Text(),boardSwap=swap!=0?"alt+"+(char)swap:"",badge=badge!=null&&!badge.IsDisposed,
           camera=cameraView!=null&&!cameraView.IsDisposed&&cameraView.Visible,
           // 앱이 마지막으로 건넨 말. 트레이 풍선이 윈도우 설정 때문에 안 보일 수 있어 여기에도 둔다.
           notice=notice,noticeAt=noticeAt,noticeAtMs=noticeAtMs,
@@ -3540,37 +3876,101 @@ namespace BrowserSheriff {
       return Color.FromArgb((value>>16)&0xff,(value>>8)&0xff,value&0xff);
     }
     // 화면에 판서하기 ----------------------------------------------------------
-    PinForm.BoardForm board;PinForm.BoardForm.Kept boardKept=new PinForm.BoardForm.Kept();Point? held;bool shooting=false;
-    void ToggleBoard(){if(board==null)OpenBoard();else CloseBoard();}
+    PinForm.BoardForm board;List<PinForm.BoardForm.Kept> boardLeft=new List<PinForm.BoardForm.Kept>();Point? held;bool shooting=false;      // boardLeft: 끝냈거나 다른 모니터로 옮기면서 그 화면에 두고 온 것
+    // 쉬고 있을 때 도크의 ✎ 나 단축키를 누르면 끝내지 않고 이어 쓴다. 상태의 board 도 ‘지금 쓰는 중’ 이라는 뜻이다.
+    // 마우스가 다른 모니터로 갔으면 판서를 그 화면으로 데려온다.
+    void ToggleBoard(){
+      if(board==null)OpenBoard();
+      else if(board.Writing)CloseBoard();
+      else if(Screen.FromPoint(Cursor.Position).Bounds!=board.Stage)MoveBoard(Screen.FromPoint(Cursor.Position),true);
+      else board.Write();
+    }
+    // 단축키(Ctrl+Alt+W, 켜 둔 동안에는 Alt+A 도). 켜고 나면 쓰기와 마우스를 오간다. 끝내는 것은 Esc 와 상자의 ✕, 그리고 도크 · 메뉴의 ✎.
+    void SwitchBoard(){
+      if(board==null||!board.Writing)ToggleBoard();
+      else if(snipper==null&&!snipping&&!board.Busy)board.Tap("mouse");
+    }
+    // 판서를 켜 둔 동안에만 듣는 짧은 글쇠(사용자 요청, 2026-12-26). 왼손 엄지와 A 로 쓰기와 마우스를 오간다. 끝내면 곧바로 돌려준다 —
+    // 늘 쥐고 있으면 다른 프로그램의 같은 글쇠를 빼앗는다. 다른 프로그램이 이미 가졌으면 Alt+Q, 그것도 안 되면 Ctrl+Alt+W 만 남는다.
+    // 쓰기와 마우스를 오갈 때는 건드리지 않는다. 누르고 있는 사이에 놓으면 되풀이 신호가 뒤의 앱으로 들어간다.
+    const int SwapId=40;static readonly int[] SwapKeys={0x41,0x51};int swap=0;
+    void SyncSwap(){
+      if((board!=null)==(swap!=0)||help==null||help.IsDisposed||!help.IsHandleCreated)return;
+      if(board==null){Native.UnregisterHotKey(help.Handle,SwapId);swap=0;return;}
+      foreach(int key in SwapKeys)if(Native.RegisterHotKey(help.Handle,SwapId,0x4001,(uint)key)){swap=key;return;}   // MOD_NOREPEAT|MOD_ALT
+    }
+    // 글자는 우리가 가져가므로 쓰던 프로그램에는 Alt 만 눌렀다 뗀 것으로 보이고, 그러면 메뉴 막대가 열린다.
+    // 아무 뜻도 없는 글쇠(0xE8, 비어 있는 번호)를 Alt 를 누르고 있는 사이에 끼워 막는다.
+    void SwapBoard(){
+      if((Native.GetAsyncKeyState(0x12)&0x8000)!=0){Native.keybd_event(0xE8,0,0,UIntPtr.Zero);Native.keybd_event(0xE8,0,2,UIntPtr.Zero);}
+      SwitchBoard();
+    }
+    public string BoardKey {get{return swap!=0?"Alt+"+(char)swap:combos["board"].Label;}}      // 켜 둔 동안에는 짧은 것을 알려 준다
     void OpenBoard(){
       if(board!=null)return;
       if(snipper!=null||snipping){Tell("화면 조각을 고른 뒤에 켜 주세요");return;}
       Screen here=Screen.FromPoint(Cursor.Position);
       try{
-        board=new PinForm.BoardForm(here.Bounds,ScaleOf(Cursor.Position),this);
-        bool again=boardKept.Screen.Count>0;board.Take(boardKept);boardKept=new PinForm.BoardForm.Kept();
+        board=new PinForm.BoardForm(here.Bounds,ScaleOf(Cursor.Position),this);board.At=here.DeviceName;
+        // 이 모니터에 썼던 것이 ↶ 한 번에 나오게 맨 뒤에 둔다. 다른 모니터에 썼던 것도 더 되돌리면 나온다.
+        bool again=false;
+        foreach(bool mine in new bool[]{false,true})foreach(PinForm.BoardForm.Kept kept in boardLeft)if((kept.At==here.DeviceName)==mine){again|=kept.Screen.Count>0;board.Take(kept);}
+        boardLeft.Clear();
         board.Begin();
         if(board==null)return;                    // 첫 그림을 그리지 못해 스스로 닫혔다
-        board.Say(again?"화면에 바로 쓰세요 · 지난 판서는 ↶ 로 되살립니다":"화면에 바로 쓰세요 · Esc 마우스 쓰기");
+        SyncSwap();board.Say("화면에 바로 쓰세요 · "+BoardKey+": 마우스 ↔ 쓰기 · "+(again?"↶: 지난 판서":"Esc: 끝내기"));
       }catch(Exception e){BoardBroke(e.Message);return;}
       SettleBoard();PublishState();
     }
     public void CloseBoard(){
       if(board==null)return;
-      PinForm.BoardForm old=board;board=null;held=null;shooting=false;
-      try{boardKept=old.Finish();}finally{try{old.Dispose();}catch{}}
+      PinForm.BoardForm old=board;board=null;held=null;shooting=false;SyncSwap();
+      Leave(old);
+      if(quiet){Stop();return;}                   // 여기서 상태도 알린다
       viewDirty=true;PublishState();
+    }
+    void Leave(PinForm.BoardForm old){try{boardLeft.Add(old.Finish());}finally{try{old.Dispose();}catch{}}}
+    // 상자의 ‘다른 모니터’. 모니터가 셋 이상이면 차례로 돈다.
+    public void NextBoard(){
+      if(board==null)return;
+      Screen[] all=Screen.AllScreens;if(all.Length<2)return;
+      int at=-1;for(int i=0;i<all.Length;i++)if(all[i].Bounds==board.Stage)at=i;
+      MoveBoard(all[(at+1)%all.Length],board.Writing);
+    }
+    // 판서를 도구 상자째 다른 모니터로 옮긴다. 쓴 것은 그 화면에 두고 가고, 돌아오면 그대로 다시 보인다.
+    // 도구 · 색 · 굵기와 쓰던 중인지는 그대로다. 판서로 켠 확대는 그 화면에 매인 것이라 원래 크기로 돌린다.
+    void MoveBoard(Screen next,bool writing){
+      if(board==null||board.Busy||shooting||snipper!=null||snipping||next.Bounds==board.Stage)return;
+      PinForm.BoardForm old=board,made;
+      try{made=new PinForm.BoardForm(next.Bounds,ScaleOf(new Point(next.Bounds.X+next.Bounds.Width/2,next.Bounds.Y+next.Bounds.Height/2)),this);}
+      catch(Exception e){Tell("판서를 옮기지 못했습니다 · "+e.Message);return;}      // 쓰던 판서는 그대로 있다
+      made.At=next.DeviceName;made.Follow(old,writing);
+      int kept=boardLeft.FindIndex(k=>k.At==next.DeviceName);
+      if(kept>=0){made.Restore(boardLeft[kept]);boardLeft.RemoveAt(kept);}
+      board=made;held=null;string wrong=null;
+      try{made.Begin();}catch(Exception e){wrong=e.Message;}
+      Leave(old);                                // 새 창이 글쇠를 받은 뒤에 내린다. 그 사이 다른 프로그램이 앞으로 나오지 않는다
+      if(wrong!=null){BoardBroke(wrong);return;}
+      if(board==null)return;                      // 첫 그림을 그리지 못해 스스로 닫혔다
+      if(quiet)Stop();
+      if(writing)board.Say("판서를 이 모니터로 옮겼습니다");
+      viewDirty=true;SettleBoard();PublishState();
     }
     public void BoardBroke(string why){CloseBoard();Tell("판서를 켜지 못했습니다 · "+why);}
     // 마우스 쓰기와 판서를 오갔다. 확대한 화면을 붙들거나 놓고, 핀이 판서를 덮었으면 바로잡는다.
-    public void BoardChanged(){viewDirty=true;SettleBoard();}
-    void SettleBoard(){orderAgain=0;KeepOrder();}
-    // 저장하려고 화면을 찍는 동안 포인터 원을 감춘다. 다음 틱에 도로 올라오지 않게 UpdateView 도 멈춘다.
+    public void BoardChanged(){viewDirty=true;SettleBoard();PublishState();}
+    // 펜을 내려놓았다. 확대는 그대로 둔다. 붙들었던 화면이 풀려 마우스를 따라가므로 보이는 곳이 곧 눌리는 곳이다. 원래 크기면 렌즈만 치운다.
+    public void BoardRested(){if(quiet&&!AnyZoom())Stop();BoardChanged();}
+    public void SettleBoard(){orderAgain=0;KeepOrder();}
+    // 저장하려고 화면을 찍는 동안 포인터 원 · 집중 덮개 · 확대 렌즈를 감춘다. 다음 틱에 도로 올라오지 않게 UpdateView 도 멈춘다.
     public void Shoot(bool on){
-      shooting=on;if(pointer==null)return;
-      if(on)pointer.Hide();else {pointer.Show();viewDirty=true;}
+      shooting=on;
+      foreach(ZoomLens lens in lenses.Values)if(on&&lens.Visible)lens.Hide();else if(!on&&lens.Level>1.001f&&!lens.Visible)ShowLens(lens);
+      if(!on){SyncBoard();viewDirty=true;}
+      if(spot!=null){if(on)spot.Hide();else spot.Show();}
+      if(pointer!=null){if(on)pointer.Hide();else pointer.Show();}
+      if(!on)SettleBoard();
     }
-    public bool Zoomed(Rectangle stage){foreach(ZoomLens lens in lenses.Values)if(lens.Area==stage&&lens.Level>1.001f)return true;return false;}
     static float ScaleOf(Point at){
       try{
         uint across,down;
@@ -3605,8 +4005,10 @@ namespace BrowserSheriff {
     // 통과를 켠 핀은 클릭을 받지 않는다. 그래서 바깥에서 켜고 끄는 길을 둘 다 둔다.
     // 클릭 통과를 켠 핀은 마우스를 받지 않는다(WS_EX_TRANSPARENT). 그래도 그 핀 위에서
     // 휠을 굴리면 투명도가 바뀌어야 한다(사용자 요청). 통과 핀이 있는 동안만 휠을 가로챈다.
+    // 판서를 내려놓고 마우스를 쓰는 동안에는 판서 창이 휠을 받지 못한다. Ctrl + Alt + 휠(확대)도 여기서 듣는다. 발표를 켰으면 발표의 훅이 듣는다.
+    PinForm.BoardForm RestingBoard {get{return board!=null&&!board.Writing&&(!active||quiet)?board:null;}}
     public void SyncWheelHook(){
-      bool need=false;
+      bool need=RestingBoard!=null;
       foreach(PinForm pin in pins)if(pin.Through&&!pin.IsDisposed)need=true;
       if(need&&wheelHook==IntPtr.Zero){
         wheelCallback=WheelHook;
@@ -3621,6 +4023,11 @@ namespace BrowserSheriff {
         Native.Mouse mouse=(Native.Mouse)Marshal.PtrToStructure(data,typeof(Native.Mouse));
         short delta=(short)(mouse.mouseData>>16);
         System.Drawing.Point where=new System.Drawing.Point(mouse.pt.X,mouse.pt.Y);
+        PinForm.BoardForm resting=RestingBoard;Rectangle stage=resting==null?Rectangle.Empty:resting.Stage;
+        if(resting!=null&&!snipping&&stage.Contains(where)&&(Native.GetAsyncKeyState(0x11)&0x8000)!=0&&(Native.GetAsyncKeyState(0x12)&0x8000)!=0){
+          try{ resting.BeginInvoke(new Action(delegate{ BoardWheel(delta); })); }catch{}
+          return new IntPtr(1);
+        }
         // 나중에 띄운 핀이 위에 있다. 뒤에서부터 본다.
         for(int at=pins.Count-1;at>=0;at--){
           PinForm pin=pins[at];
@@ -3645,7 +4052,7 @@ namespace BrowserSheriff {
       if(image==null)return;
       if(pins.Count>=MaxPins){image.Dispose();MessageBox.Show("핀은 "+MaxPins+"개까지 띄울 수 있습니다. 쓰지 않는 핀을 닫아 주세요.");return;}
       PinForm pin=new PinForm(image,this,centre);
-      pins.Add(pin);pin.Show();pin.Place();pin.BringToFront();viewDirty=true;PublishState();
+      pins.Add(pin);pin.Show();pin.Place();pin.BringToFront();SettleBoard();viewDirty=true;PublishState();
     }
     void PinClipboard(){
       try{
@@ -3716,7 +4123,7 @@ namespace BrowserSheriff {
       if(pointer!=null)pointer.Hide();
       if(spot!=null)spot.Hide();
       foreach(PinForm pin in pins)pin.Hide();
-      if(board!=null)board.Shy(true);            // 판서는 자료라 함께 담고, 도구 상자만 치운다
+      SyncBoard();if(board!=null)board.Shy(true);            // 판서는 자료라 함께 담고, 도구 상자만 치운다
       Application.DoEvents();Thread.Sleep(140);
       Bitmap shot=null;
       try{
@@ -3733,7 +4140,7 @@ namespace BrowserSheriff {
       snipper=new SnipForm(held,area);
       snipper.Done=delegate(Rectangle box){FinishSnip(box,held,area);};
       snipper.Cancelled=delegate{EndSnip();};
-      snipper.Show();snipper.Activate();
+      snipper.Show();if(snipper.Bounds!=area)snipper.Bounds=area;snipper.Activate();
     }
     void FinishSnip(Rectangle box,Bitmap shot,Rectangle area){
       bool saving=snipSave;
@@ -4046,7 +4453,7 @@ namespace BrowserSheriff {
     }
     // Notice/NoticeAtMs: 앱이 마지막으로 건넨 말. 윈도우는 알림이 꺼져 있으면 트레이 풍선이
     // 안 보이므로(실기기 확인) 사이드바가 대신 보여 줄 수 있게 답에 실어 보낸다(v0.39.6 계약).
-    sealed class Shown {public bool Presenting,Focus,Running,Camera;public int Pins,Through;public string Keys,Notice,SnipTicket,SnipFile,BoardKey;public bool Board;public long NoticeAtMs;}
+    sealed class Shown {public bool Presenting,Focus,Running,Camera;public int Pins,Through;public string Keys,Notice,SnipTicket,SnipFile,BoardKey,BoardSwap;public bool Board;public long NoticeAtMs;}
     static int Count(JsonElement root,string key){
       JsonElement node;int value;
       if(!root.TryGetProperty(key,out node)||!node.TryGetInt32(out value))return 0;
@@ -4071,6 +4478,7 @@ namespace BrowserSheriff {
           // 판서를 아는 앱만 쓴다(v0.48.0). 확장은 이것이 없으면 새 앱을 받으라고 알린다.
           if(root.TryGetProperty("boardKey",out node)&&node.ValueKind==JsonValueKind.String){
             now.BoardKey=node.GetString();now.Board=root.TryGetProperty("board",out node)&&node.ValueKind==JsonValueKind.True;
+            if(root.TryGetProperty("boardSwap",out node)&&node.ValueKind==JsonValueKind.String)now.BoardSwap=node.GetString();
           }
           // 앱이 건넨 말. 시각은 날짜가 든 숫자여야 오래된 소식을 가릴 수 있다.
           if(root.TryGetProperty("notice",out node)&&node.ValueKind==JsonValueKind.String)now.Notice=node.GetString();
@@ -4095,7 +4503,7 @@ namespace BrowserSheriff {
         {"presenting",now.Presenting},{"focus",now.Focus},{"pins",now.Pins},{"through",now.Through},{"camera",now.Camera},
         {"notice",now.Notice},{"noticeAtMs",now.NoticeAtMs}};
       if(now.Keys!=null)answer["keys"]=now.Keys;
-      if(now.BoardKey!=null){answer["board"]=now.Board;answer["boardKey"]=now.BoardKey;}else if(!running)answer["board"]=false;
+      if(now.BoardKey!=null){answer["board"]=now.Board;answer["boardKey"]=now.BoardKey;if(now.BoardSwap!=null)answer["boardSwap"]=now.BoardSwap;}else if(!running)answer["board"]=false;
       // 앱이 꺼져 있으면 곧 뜰 앱은 이 판(표를 안다)이다. 떠 있는 앱이 옛 판이면 두 값을 빼서 확장이 예전 길로 가게 한다.
       if(now.SnipTicket!=null){answer["snipTicket"]=now.SnipTicket;answer["snipFile"]=now.SnipFile??"";}
       // 떠 있는데 상태를 못 읽었으면 어느 판인지 모르니 빼 둔다(확장이 오지 않을 그림을 기다리지 않게).

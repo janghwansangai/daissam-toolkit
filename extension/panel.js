@@ -1,9 +1,10 @@
 import {unseal,assertPin} from './lib/crypto.js';
 import {noteList,noteKey,stampTitle,particle,checkQuota,safeURL,mergeBookmarks,readBookmarks,editBookmarks,applyOrder,moveInOrder} from './lib/data.js';
-import {HOT_DEFAULTS,HOT_ORDER,HOT_LABEL,hotShow,hotFromEvent,hotCheck,hotText,hotClean} from './lib/keys.js';
+import {HOT_DEFAULTS,HOT_ORDER,HOT_LABEL,hotShow,hotFromEvent,hotCheck,hotText,hotClean,shownKeys} from './lib/keys.js';
 import {deliver,toBase64,putShot,editorURL} from './lib/shots.js';
 import {KIND_LABEL} from './lib/autobackup.js';
 import {collectBackup,sealBackup,plainBackup,openBackup,describeBackup,checkPassphrase,MAX_FILE_BYTES} from './lib/backup.js';
+import {roomHere,settled} from './lib/monitors.js';
 import {TIMER_KEYS,watchState,watchText,timerText,timerView} from './lib/clock.js';
 const $=id=>document.getElementById(id);
 let noteOrder=[],folderOrder=[],marksOpenUntil=0;
@@ -94,6 +95,8 @@ async function renderState(s){
 }
 // 잠금 해제만 하려고 띄운 창은 할 일이 끝나면 닫는다. 사이드바가 본 화면이다.
 const unlockOnly=new URLSearchParams(location.search).get('unlock')==='1';
+// 다른 모니터로 띄운 사이드바 창. 브라우저 창에 붙어 있지 않으므로 자동 숨김 · 페이지 맞추기는 없다.
+const awayWindow=new URLSearchParams(location.search).get('away')==='1';
 event('gate-form','submit',async e=>{e.preventDefault();const pin=$('profile-pin').value;assertPin(pin);
   if(!profileState.configured&&pin!==$('profile-confirm').value)throw Error('두 PIN이 일치하지 않습니다.');
   $('gate-submit').disabled=true;
@@ -143,12 +146,17 @@ event('lock-now','click',async()=>{await api('lock');});
 // ── 늘 보이는 도크 ──────────────────────────────────────────────────────
 // 어느 탭에 있든 스크롤 없이 닿아야 한다. 이름과 단축키는 올렸을 때 아래 줄에 뜬다.
 const DOCK_TIP='올려 두면 무엇인지 알려 줍니다';
+let dockKeys={},dockOn=null;
+const dockSay=()=>{$('dock-tip').textContent=dockOn?[dockOn.dataset.tip,dockKeys[dockOn.dataset.key]].filter(Boolean).join(' · '):DOCK_TIP;};
 for(const button of document.querySelectorAll('.dockbtn')){
-  const tell=()=>{$('dock-tip').textContent=button.dataset.tip||'';};
-  button.addEventListener('mouseenter',tell);
-  button.addEventListener('focus',tell);
-  button.addEventListener('mouseleave',()=>{$('dock-tip').textContent=DOCK_TIP;});
-  button.addEventListener('blur',()=>{$('dock-tip').textContent=DOCK_TIP;});
+  // 단축키는 올릴 때마다 새로 읽는다. 사이드바를 연 채로 chrome://extensions/shortcuts 에서 바꾼 글쇠는 알림이 오지 않는다.
+  const tell=()=>{
+    dockOn=button;dockSay();
+    shownKeys().then(keys=>{dockKeys=keys;if(dockOn===button)dockSay();}).catch(()=>{});
+  };
+  const quiet=()=>{dockOn=null;dockSay();};
+  button.addEventListener('mouseenter',tell);button.addEventListener('focus',tell);
+  button.addEventListener('mouseleave',quiet);button.addEventListener('blur',quiet);
 }
 function showPage(name){
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('selected',b.dataset.page===name));
@@ -209,14 +217,8 @@ event('ui-track','input',saveLook);
 loadLook().catch(()=>{});
 // 도크만 따로 띄운다. 단추 줄 하나짜리 작은 창이고, 자리는 사용자가 끌어 옮긴다.
 // 처음에는 화면 위쪽 가운데. 한 번 옮기면 그 자리를 기억해 다음에도 거기서 열린다.
-const DOCK_SIZE={width:437,height:76};
 event('dock-pop','click',async()=>{
-  const saved=(await chrome.storage.local.get('dockSpot')).dockSpot;
-  const left=Number.isFinite(saved?.left)?saved.left:Math.round(screen.availLeft+(screen.availWidth-DOCK_SIZE.width)/2);
-  const top=Number.isFinite(saved?.top)?saved.top:screen.availTop+12;
-  const made=await chrome.windows.create({url:chrome.runtime.getURL('dock.html'),type:'popup',width:DOCK_SIZE.width,height:DOCK_SIZE.height,left,top,focused:true});
-  // 만들 때 준 크기를 Chrome 이 흘려보내는 일이 있다(맥에서 확인). 만든 뒤 한 번 더 맞춘다.
-  await chrome.windows.update(made.id,{left,top,...DOCK_SIZE}).catch(()=>{});
+  await api('dock-pop',{room:roomHere()});
   notice('도크 창을 띄웠습니다. 제목 표시줄을 끌어 원하는 자리에 두세요.');
 });
 event('dock-present','click',async()=>{$('present-start').click();});
@@ -513,14 +515,14 @@ event('copy-note','click',async()=>{
 const THIS_OS=/Mac/i.test(navigator.userAgent)?'mac':'win';
 const OS_NAME={mac:'맥',win:'윈도우'};
 let hotkeys={mac:{...HOT_DEFAULTS},win:{...HOT_DEFAULTS}};
-let hotOS=THIS_OS,hotArmed=null,boardKey='';
+let hotOS=THIS_OS,hotArmed=null,boardKey='',boardSwap='';
 const OS_RULES={
   mac:'맥이 먼저 가져가는 조합은 고를 수 없게 막아 두었습니다 — Command(⌘) 조합 전체, Option+Shift(특수문자 입력), F1~F12(밝기·미션 컨트롤·VoiceOver), 수정 키 하나만 쓰는 조합. ⌃⌥(Control+Option) 조합이 가장 안전합니다.',
   win:'윈도우가 먼저 가져가는 조합은 고를 수 없게 막아 두었습니다 — Windows(⊞) 키 조합 전체, Alt+Shift(키보드 배열 바꾸기), Alt+Tab·Alt+F4·Ctrl+Alt+Del·Ctrl+Shift+Esc, F1~F12, 수정 키 하나만 쓰는 조합. Ctrl+Shift 조합은 고를 수는 있지만 Chrome과 겹치므로 Ctrl+Alt 조합을 권합니다.'
 };
 const OS_ENTRY={
   mac:'메뉴 막대의 돋보기 아이콘에서 발표를 시작합니다. 발표 중에는 화면이 메뉴 막대를 덮으므로 Esc로 끝냅니다. 핀 단축키는 앱만 켜져 있으면 발표 전에도 듣습니다.',
-  win:'트레이(시계 옆) 아이콘을 오른쪽 클릭해 발표를 시작합니다. 발표 중에는 Esc로 끝냅니다. 윈도우는 발표 중에만 단축키를 듣기 때문에, 발표 전에는 트레이 메뉴나 이 버튼을 쓰세요.'
+  win:'트레이(시계 옆) 아이콘을 오른쪽 클릭해 발표를 시작합니다. 발표 중에는 Esc로 끝냅니다. 단축키는 앱만 켜져 있으면 발표 전에도 듣습니다.'
 };
 function showHotkeys(){
   const set=hotkeys[hotOS]||HOT_DEFAULTS;
@@ -535,6 +537,8 @@ function showHotkeys(){
   $('os-win').classList.toggle('selected',hotOS==='win');
   // 판서 단축키는 정해져 있다. 같은 조합을 다른 기능에 주면 앱이 비켜 가고, 어디로 비켰는지는 앱이 알려 준다.
   $('key-board').textContent=hotShow(hotOS===THIS_OS&&boardKey||'ctrl+alt+W',hotOS);
+  // 켜 둔 동안에만 듣는 짧은 글쇠(v0.48.1). 이것을 모르는 옛 앱이면 앱이 아는 긴 것을 보여 준다.
+  $('key-swap').textContent=hotShow(hotOS===THIS_OS&&boardSwap||'alt+A',hotOS);
   $('key-wheel').textContent=(hotOS==='mac'?'⌃⌥':'Ctrl+Alt')+' 휠';
   $('key-wheel-ring').textContent=(hotOS==='mac'?'⌃⌥⇧':'Ctrl+Alt+Shift')+' 휠';
   $('presenter-entry').textContent=hotOS==='mac'?'메뉴 막대에서도':'트레이에서도';
@@ -678,6 +682,8 @@ function applyPresenterState(data){
   if(typeof data.focus==='boolean'&&!stale('focus',data.focus))focusOn=data.focus;
   boardOn=data.board===true;
   if(typeof data.boardKey==='string'&&data.boardKey!==boardKey){boardKey=data.boardKey;showHotkeys();}
+  const swap=typeof data.boardSwap==='string'?data.boardSwap:typeof data.boardKey==='string'?data.boardKey:boardSwap;
+  if(swap!==boardSwap){boardSwap=swap;showHotkeys();}
   if(typeof data.pins==='number')pinCount=data.pins;
   if(typeof data.through==='number')throughCount=data.through;
   if(wish){
@@ -737,7 +743,7 @@ event('present-focus','click',async()=>{
 // 화면에 판서하기. 켜고 끄는 것은 앱이 정하고(도구 상자에서도 끝낼 수 있다) 여기서는 앱이 알려 준 대로만 보여 준다.
 event('present-board','click',async()=>{
   applyPresenterState(await present('board'));
-  notice(boardOn?'화면에 바로 쓰세요. 도구 상자는 화면 오른쪽 끝에 있고, Esc 를 누르면 판서를 남긴 채 마우스를 씁니다.':'판서를 끝냈습니다. 다시 켜서 ↶ 를 누르면 되살아납니다.');
+  notice(boardOn?'화면에 바로 쓰세요. 화면을 넘기거나 프로그램을 바꿀 때는 오른쪽 상자의 ‘마우스’, 다시 쓸 때는 화면 끝의 연필을 누르세요. '+$('key-swap').textContent+' 로 오가고, 끝낼 때는 Esc 입니다.':'판서를 끝냈습니다. 다시 켜서 ↶ 를 누르면 되살아납니다.');
   settleLater();
 });
 // 화면 조각 핀. 발표 중이 아니어도 앱만 떠 있으면 쓸 수 있어 상태를 보고 막지 않는다.
@@ -859,7 +865,7 @@ event('remove-folder','click',async()=>{
   notice('폴더를 지웠습니다. 링크는 그대로 남아 있습니다.');
 });
 event('bookmark-current','click',async()=>{
-  const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
+  const [tab]=await chrome.tabs.query({active:true,...(awayWindow?{windowId:await browserWindow()}:{currentWindow:true})});
   if(!tab)throw Error('현재 탭을 찾을 수 없습니다.');
   if(!tab.url)throw Error('이 페이지의 주소를 읽을 수 없습니다. Chrome 내부 화면은 저장할 수 없습니다.');
   const url=safeURL(tab.url);
@@ -2304,6 +2310,58 @@ function reportURL(){
 event('report-bug','click',()=>chrome.tabs.create({url:reportURL()}));
 event('report-settings','click',()=>chrome.tabs.create({url:reportURL()}));
 
+
+// ── 다른 모니터로(v0.48.1) ──
+// 붙어 있는 사이드바에서 누르면 옆 모니터에 창으로 띄우고 이것은 닫는다. 띄운 창에서 누르면 그 창이 다음 모니터로 간다(두 대면 오간다).
+// 모니터가 한 대면 단추가 없다(screen.isExtended). 띄운 창은 그 모니터의 오른쪽 끝에 위아래로 가득 선다.
+async function noteSafe(){
+  flushNote();
+  await Promise.race([saveChain,new Promise(resolve=>setTimeout(resolve,2500))]);
+  if(saveBroken)throw Error('메모를 저장하지 못했습니다. 글이 화면에만 있어 사이드바를 닫지 않았습니다.');
+}
+async function standHere(){
+  const at=await settled();
+  if(!at)return;
+  const {me,room}=at,width=Math.min(me.width,room.width);
+  await chrome.windows.update(me.id,{state:'normal',left:room.left+room.width-width,top:room.top,width,height:room.height}).catch(()=>{});
+}
+// 따로 띄운 창에서 ‘지금 쓰는 브라우저 창’. 도크 창(dock.js)과 같은 길이다.
+async function browserWindow(){
+  const {lastNormalWindow}=await chrome.storage.session.get('lastNormalWindow').catch(()=>({}));
+  const all=await chrome.windows.getAll({windowTypes:['normal']}),found=all.find(one=>one.id===lastNormalWindow)||all.at(-1);
+  if(!found)throw Error('브라우저 창이 없습니다. 창을 하나 열어 주세요.');
+  return found.id;
+}
+let toldMany;
+function monitorsChanged(){
+  // http 페이지의 책갈피는 모니터 수를 알 수 없어(screen.isExtended 는 https 에만 있다) 여기서 본 것을 남겨 둔다.
+  if(toldMany!==screen.isExtended){toldMany=screen.isExtended;chrome.storage.local.set({manyScreens:toldMany===true}).catch(()=>{});}
+  $('side-away').hidden=!screen.isExtended||unlockOnly||$('workspace').hidden;$('side-back').hidden=!awayWindow;
+}
+event('side-away','click',async()=>{
+  if(!awayWindow){
+    await noteSafe();
+    await api('other-monitor',{room:roomHere()});
+    // 옵션 화면처럼 탭으로 연 것은 닫지 않는다.
+    if(!(await chrome.tabs.getCurrent()))window.close();
+    return;
+  }
+  await api('other-monitor',{room:roomHere(),move:true});
+  await standHere();
+});
+event('side-back','click',async()=>{
+  await chrome.sidePanel.open({windowId:await browserWindow()});      // 누른 손길이 살아 있을 때 먼저 연다
+  await noteSafe();
+  window.close();
+});
+if(awayWindow){document.title='다있쌤 사이드바';document.documentElement.classList.add('away');
+  // 서비스 워커는 부탁을 한 줄로 세워 처리한다. 상태를 물어 답이 오면 이 창을 옆 모니터에 다 놓은 뒤다.
+  api('state').then(standHere).catch(()=>{});
+}
+monitorsChanged();
+new MutationObserver(monitorsChanged).observe($('workspace'),{attributes:true,attributeFilter:['hidden']});
+for(const type of ['focus','resize','pointerenter'])window.addEventListener(type,monitorsChanged);
+screen.addEventListener?.('change',monitorsChanged);
 
 // ── 자동 숨김(v0.45.0) ─────────────────────────────────────────────────────
 // 켜 두면 마우스가 사이드바 밖으로 나가고 0.7초가 지나면 사이드바를 닫는다. 페이지 오른쪽 끝의 책갈피(sidetab.js)를 누르면

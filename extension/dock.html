@@ -27,19 +27,20 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
 </head>
 <body>
 <div class="bar" role="toolbar" aria-label="빠른 조작">
-  <button class="btn" id="d-present" data-tip="발표 시작">▶</button>
-  <button class="btn" id="d-stop" data-tip="발표 종료">■</button>
-  <button class="btn" id="d-focus" data-tip="집중 모드 켜기 · 끄기">◉</button>
-  <button class="btn" id="d-board" data-tip="화면에 판서하기">✎</button>
+  <button class="btn" id="d-present" data-key="start" data-tip="발표 시작">▶</button>
+  <button class="btn" id="d-stop" data-key="stop" data-tip="발표 종료">■</button>
+  <button class="btn" id="d-focus" data-key="focus" data-tip="집중 모드 켜기 · 끄기">◉</button>
+  <button class="btn" id="d-board" data-key="board" data-tip="화면에 판서하기">✎</button>
   <span class="gap"></span>
-  <button class="btn" id="d-snip" data-tip="화면 조각 잘라 붙이기">⛶</button>
-  <button class="btn" id="d-clip" data-tip="클립보드를 화면에 붙이기">⧉</button>
-  <button class="btn" id="d-through" data-tip="핀 클릭 통과 켜기 · 끄기">◌</button>
-  <button class="btn" id="d-pins" data-tip="핀 모두 닫기">⨯</button>
+  <button class="btn" id="d-snip" data-key="snip" data-tip="화면 조각 잘라 붙이기">⛶</button>
+  <button class="btn" id="d-clip" data-key="clip" data-tip="클립보드를 화면에 붙이기">⧉</button>
+  <button class="btn" id="d-through" data-key="through" data-tip="핀 클릭 통과 켜기 · 끄기">◌</button>
+  <button class="btn" id="d-pins" data-key="pins" data-tip="핀 모두 닫기">⨯</button>
   <span class="gap"></span>
-  <button class="btn" id="d-area" data-tip="선택 영역 · 캡처 설정대로"><svg viewBox="0 0 16 16"><path d="M4.5 1.8v9.7h9.7"/><path d="M1.8 4.5h9.7v9.7"/></svg></button>
-  <button class="btn" id="d-full" data-tip="스크롤 캡처 · 설정대로"><svg viewBox="0 0 16 16"><rect x="3.2" y="1.8" width="7.6" height="12.4" rx="1.4"/><path d="M13.6 5.5v6m-1.5-1.5 1.5 1.5 1.5-1.5"/></svg></button>
+  <button class="btn" id="d-area" data-key="area" data-tip="선택 영역 · 캡처 설정대로"><svg viewBox="0 0 16 16"><path d="M4.5 1.8v9.7h9.7"/><path d="M1.8 4.5h9.7v9.7"/></svg></button>
+  <button class="btn" id="d-full" data-key="full" data-tip="스크롤 캡처 · 설정대로"><svg viewBox="0 0 16 16"><rect x="3.2" y="1.8" width="7.6" height="12.4" rx="1.4"/><path d="M13.6 5.5v6m-1.5-1.5 1.5 1.5 1.5-1.5"/></svg></button>
   <span class="spot">
+    <button class="btn" id="d-away" data-tip="도크를 다른 모니터로 옮기기" hidden><svg viewBox="0 0 16 16"><rect x="1.4" y="2.6" width="6.4" height="5.2" rx="1"/><rect x="8.6" y="7" width="6" height="5" rx="1"/><path d="M4.6 10.2v2.4h2.6m-1.3-1.3 1.3 1.3-1.3 1.3"/></svg></button>
     <button class="btn" id="d-panel" data-tip="사이드바 다시 열기">☰</button>
     <button class="btn" id="d-close" data-tip="도크 창 닫기">✕</button>
   </span>

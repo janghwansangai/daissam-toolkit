@@ -48,11 +48,11 @@ check("발표 모드: 원이 커서를 따라감",near<3,"거리 \(near)")
 check("원은 클릭을 받지 않는다",host.ring!.ignoresMouseEvents && !host.ring!.canBecomeKey)
 snap(host.ring!.contentView!,"ring-present")
 host.focus=true;host.updatePointer();pin.orderFrontRegardless();pin.makeKeyAndOrderFront(nil);pump(0.2)
-check("집중 모드: 핀을 눌러 앞으로 가져와도 원이 앞",front(host.ring,pin))
+check("집중 모드: 핀을 눌러 앞으로 가져와도 원 > 덮개 > 핀",front(host.ring,pin) && front(host.ring,host.veil!) && front(host.veil,pin))
 check("집중 모드: 원 크기",host.ring!.frame.width==ceil((host.focusRadius+8)*2))
 snap(host.ring!.contentView!,"ring-focus")
 let second=PinWindow(image:picture(200,120),host:host,centre:NSPoint(x:mid.x+80,y:mid.y));host.pins.append(second);second.orderFrontRegardless();pump(0.1)
-check("새 핀을 붙여도 원이 앞",front(host.ring,second))
+check("새 핀을 붙여도 원 · 덮개가 앞",front(host.ring,second) && front(host.veil,second))
 second.close();host.focus=false;host.updatePointer();pump(0.1)
 host.scale=1
 

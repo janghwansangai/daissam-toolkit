@@ -1,5 +1,7 @@
 // 도크만 따로 띄운 작은 창. 단추 줄 하나뿐이고, 자리는 사용자가 제목 표시줄을 끌어 옮긴다.
 // 처음 열 때만 화면 위쪽 가운데에 둔다. 누르는 것은 사이드바의 도크와 똑같은 명령을 보낸다.
+import {roomHere, settled} from './lib/monitors.js';
+import {shownKeys} from './lib/keys.js';
 const $ = id => document.getElementById(id);
 let tipTimer = 0;
 function tip(text, ms = 2600) {
@@ -10,7 +12,13 @@ function tip(text, ms = 2600) {
   tipTimer = setTimeout(() => { box.hidden = true; }, ms);
 }
 // 이름은 운영체제 풍선말(title)로 보여 준다 — 창에 줄을 더 만들지 않기 위해서다.
-for (const button of document.querySelectorAll('[data-tip]')) button.title = button.dataset.tip;
+// 단축키는 창에 마우스가 들어올 때마다 새로 읽는다(사이드바나 chrome://extensions/shortcuts 에서 바꿨을 수 있다).
+function name(keys = {}) {
+  for (const button of document.querySelectorAll('[data-tip]')) button.title = [button.dataset.tip, keys[button.dataset.key]].filter(Boolean).join(' · ');
+}
+const nameKeys = () => shownKeys().then(name).catch(() => {});
+name(); nameKeys();
+document.documentElement.addEventListener('mouseenter', nameKeys);
 async function api(type, data = {}) {
   const reply = await chrome.runtime.sendMessage({type, ...data});
   if (!reply?.ok) throw new Error(reply?.error || '확장에 연결할 수 없습니다.');
@@ -79,7 +87,10 @@ export const DOCK_SIZE = {width: 437, height: 76};
 // 그 두께는 Chrome 판마다 다르다(시험용 Chrome 에서는 88px 이나 됐다). 그래서 실제 안쪽을
 // 재서 바깥 크기를 맞춘다. 이 손질이 없으면 단추 줄이 잘려 8px 만 보였다.
 const INSIDE = {width: 437, height: 40};
+// ‘다른 모니터로’ 단추는 모니터가 두 대 이상일 때만 있다. 그만큼 창도 넓다.
+function roomForAway() { $('d-away').hidden = !screen.isExtended; INSIDE.width = DOCK_SIZE.width + (screen.isExtended ? 33 : 0); }
 async function fit() {
+  roomForAway();
   for (let step = 0; step < 4; step++) {
     const me = await chrome.windows.getCurrent();
     const offY = INSIDE.height - innerHeight, offX = INSIDE.width - innerWidth;
@@ -91,9 +102,10 @@ async function fit() {
 async function firstPlace() {
   const {dockSpot} = await chrome.storage.local.get('dockSpot');
   const me = await chrome.windows.getCurrent();
-  const box = dockSpot && Number.isFinite(dockSpot.left) ? {left: dockSpot.left, top: dockSpot.top}
-    : {left: Math.round(screen.availLeft + (screen.availWidth - DOCK_SIZE.width) / 2), top: screen.availTop + 12};
-  await chrome.windows.update(me.id, {state: 'normal', ...box, ...DOCK_SIZE});
+  const usual = {left: Math.round(screen.availLeft + (screen.availWidth - DOCK_SIZE.width) / 2), top: screen.availTop + 12};
+  const box = dockSpot && Number.isFinite(dockSpot.left) ? {left: dockSpot.left, top: dockSpot.top} : usual;
+  // 저장해 둔 자리의 모니터를 뺐으면 Chrome 이 거절한다.
+  await chrome.windows.update(me.id, {state: 'normal', ...box, ...DOCK_SIZE}).catch(() => chrome.windows.update(me.id, {state: 'normal', ...usual, ...DOCK_SIZE}));
   await fit();
 }
 // 사용자가 옮긴 자리를 기억한다. 창을 끌어도 페이지에는 알림이 오지 않으므로 가끔 들여다본다.
@@ -106,6 +118,20 @@ async function remember() {
   lastSpot = now;
   await chrome.storage.local.set({dockSpot: {left: me.left, top: me.top}});
 }
+
+// 다른 모니터로. 지금 모니터에서 놓여 있던 자리(위쪽 가운데면 위쪽 가운데)를 그대로 옮긴다.
+act('d-away', async () => {
+  const was = roomHere(), me = await chrome.windows.getCurrent();
+  const across = (me.left - was.left) / Math.max(1, was.width - me.width), down = (me.top - was.top) / Math.max(1, was.height - me.height);
+  await api('other-monitor', {room: was, move: true});
+  const at = await settled();
+  if (!at) return;
+  const now = at.room, part = value => Math.min(1, Math.max(0, value));
+  await chrome.windows.update(me.id, {left: Math.round(now.left + (now.width - me.width) * part(across)), top: Math.round(now.top + (now.height - me.height) * part(down)), width: me.width, height: me.height});
+  await remember(); await fit(); await remember();      // 곧바로 닫아도 옮긴 자리를 잊지 않게 먼저 한 번 적는다
+}, '다른 모니터로 옮깁니다…');
+// 모니터를 꽂거나 빼면 단추가 생기거나 사라진다.
+screen.addEventListener?.('change', () => { fit().catch(() => {}); });
 
 // ── 상태 ──
 let state = {presenting: false, focus: false, board: false, pins: 0, through: 0};

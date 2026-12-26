@@ -13,6 +13,13 @@ func press(_ board: BoardWindow,_ hit: BoxHit) {
     face.mouseUp(with:NSEvent.mouseEvent(with:.leftMouseUp,location:p,modifierFlags:[],timestamp:0,windowNumber:box.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:1)!)
     board.ignoresMouseEvents=true
 }
+// 글쇠. 누르고(되풀이 again 번) 뗀다. press 만 하려면 up: false
+func strike(_ board: BoardWindow,_ code: UInt16,again: Int=0,down: Bool=true,up: Bool=true,flags: NSEvent.ModifierFlags=[]) {
+    guard let view=board.canvas else { return }
+    func e(_ t: NSEvent.EventType,_ more: Bool)->NSEvent { NSEvent.keyEvent(with:t,location:.zero,modifierFlags:flags,timestamp:0,windowNumber:board.windowNumber,context:nil,characters:"",charactersIgnoringModifiers:"",isARepeat:more,keyCode:code)! }
+    if down { view.keyDown(with:e(.keyDown,false)) }; for _ in 0..<again { view.keyDown(with:e(.keyDown,true)) }; if up { view.keyUp(with:e(.keyUp,false)) }
+    board.ignoresMouseEvents=true
+}
 func shifted(_ pin: PinWindow,_ a: (CGFloat,CGFloat),_ b: (CGFloat,CGFloat)) {
     func e(_ t: NSEvent.EventType,_ p: NSPoint)->NSEvent { NSEvent.mouseEvent(with:t,location:p,modifierFlags:[.shift],timestamp:0,windowNumber:pin.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:1)! }
     let p=at(pin,a.0,a.1), q=at(pin,b.0,b.1)
@@ -27,7 +34,8 @@ check("켜면 상태에 실린다",state()["board"] as? Bool==true)
 check("화면 전체를 덮는다",board.frame==board.stage && board.canvas!.box.size==board.stage.size,"\(board.frame)")
 let ringWin=RingWindow(); ringWin.orderFrontRegardless(); pump(0.05)
 func above(_ a: NSWindow,_ b: NSWindow)->Bool { let o=order(); guard let i=o.firstIndex(of:a.windowNumber),let j=o.firstIndex(of:b.windowNumber) else { return false }; return i<j }
-check("핀 < 판서 < 포인터 원 < 도구 상자",above(board,pin) && above(ringWin,board) && above(board.kit!,ringWin))
+let veilWin=VeilWindow(); veilWin.cover(screen.frame,clear:true); pump(0.05)
+check("판서 < 핀 < 집중 덮개 < 포인터 원 < 도구 상자",above(pin,board) && above(veilWin,pin) && above(ringWin,veilWin) && above(board.kit!,ringWin)); veilWin.vanish()
 check("쓰는 동안 글쇠는 판서가 받고 상자는 가져가지 않는다",board.canBecomeKey && !board.kit!.canBecomeKey)
 
 // 2. 도구 상자의 자리
@@ -39,7 +47,7 @@ for room in stride(from:CGFloat(560),through:2200,by:20) { for spot in stride(fr
 } }
 check("높이 560~2200 어디에 두어도 상자가 화면 안",bad==0)
 check("상자가 화면 오른쪽 끝에 붙는다",abs(board.kit!.frame.maxX-board.display.visibleFrame.maxX)<1 && board.display.visibleFrame.insetBy(dx:-1,dy:-1).contains(board.kit!.frame),"\(board.kit!.frame)")
-check("도구가 빠짐없이 있다",Set(BoxKit.tools.map{"\($0)"}).count==14 && BoxKit.acts.count==8)
+check("도구가 빠짐없이 있다",Set((BoxKit.wides+BoxKit.zooms+BoxKit.tools+BoxKit.acts).map{"\($0)"}).count==27 && BoxKit.zooms.count==3 && BoxKit.tools.count==16 && BoxKit.acts.count==6)
 snap(board.kit!.face,"box-open")
 
 // 3. 도구
@@ -61,6 +69,15 @@ check("표시 열둘",board.marks.count==12,"\(board.marks.count)");pump(0.1)
 snap(board.canvas!,"board-tools");snap(board.kit!.face,"box-text")
 for (code,index) in [(18,0),(19,1),(20,2),(21,3),(23,4),(22,5)] { key(board,UInt16(code)); if board.inkIndex != index { check("숫자 글쇠 색",false,"\(code)") } }
 key(board,18)
+// 번호 클릭: 누를 때마다 1 2 3, 지우면 앞에서부터 다시 매기고, 되돌리면 그대로
+func tags()->[Int] { board.marks.filter{$0.n>0}.map{$0.n} }
+let ahead0=board.marks.count
+key(board,45);for x in [980,1060,1140] { click(board,CGFloat(x),620) };check("n → 번호 클릭 1 2 3",tags()==[1,2,3] && board.marks.last!.kind == .stamp && board.tool == .count,"\(tags())")
+check("번호 자리까지 표시의 네모에 든다",board.markBox(board.marks.last!).width>InkShape.stampBox(.zero,size:40).width);snap(board.canvas!,"board-count")
+key(board,14);click(board,1060,620);check("가운데를 지우면 다시 매긴다",tags()==[1,2],"\(tags())");key(board,6);check("되돌리면 1 2 3",tags()==[1,2,3])
+press(board,.pick);click(board,980,620);key(board,51);check("골라 지워도 다시 매긴다",tags()==[1,2]);key(board,6)
+key(board,8);click(board,1140,420);check("보통 클릭 표시에는 번호가 없다",board.marks.last!.n==0 && tags()==[1,2,3]);key(board,45);click(board,980,420);check("이어서 4",tags()==[1,2,3,4])
+while board.marks.count>ahead0 { key(board,6) };board.future=[]
 
 // 4. 되돌리기 · 다시 하기 · 지우개 · 고르기 · 모두 지우기
 let count=board.marks.count
@@ -83,8 +100,64 @@ key(board,35);drag(board,[(300,300),(500,400)]);press(board,.ground);check("모�
 press(board,.ground);snap(board.canvas!,"board-green");press(board,.ground);check("화면으로 돌아오면 그대로",board.ground == .clear && board.marks.count==all)
 
 // 6. 마우스 쓰기
-key(board,53);check("Esc → 마우스 쓰기",!board.writing && board.ignoresMouseEvents && !board.canBecomeKey && board.isVisible && !board.isKeyWindow)
-check("쓴 것은 남는다",board.marks.count==all && host.board===board)
+strike(board,49);check("스페이스바 → 마우스 쓰기",!board.writing && board.ignoresMouseEvents && !board.canBecomeKey && board.isVisible && !board.isKeyWindow)
+check("쓴 것은 남는다",board.marks.count==all && host.board===board);check("쉬는 동안 상태는 꺼짐",state()["board"] as? Bool==false)
+// 연필을 누르면 바로 다시 쓴다. 스치기만 해서는 펼치지 않는다.
+func tapPencil() { let f=board.kit!.face;if !board.writing { board.kit!.setOpen(false) };func e(_ t: NSEvent.EventType)->NSEvent { NSEvent.mouseEvent(with:t,location:NSPoint(x:11,y:board.kit!.frame.height-40),modifierFlags:[],timestamp:0,windowNumber:board.kit!.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:1)! };f.mouseDown(with:e(.leftMouseDown));f.mouseUp(with:e(.leftMouseUp));board.ignoresMouseEvents=true }
+board.kit!.setOpen(false);snap(board.kit!.face,"box-idle");board.kit!.entered();check("쉬는 동안 스치면 이름만 뜬다",!board.kit!.open && board.kit!.tip?.isVisible==true)
+board.write();board.ignoresMouseEvents=true;board.kit!.entered();check("이어 쓰면 이름표를 걷는다",board.kit!.open && board.kit!.tip?.isVisible != true);press(board,.mouse)
+tapPencil();check("연필을 누르면 바로 다시 쓴다",board.writing && board.kit!.open && board.canBecomeKey && state()["board"] as? Bool==true)
+tapPencil();check("쓰는 중에 머리를 눌러도 그대로",board.writing)
+press(board,.mouse);check("‘마우스’ 단추",!board.writing);board.kit!.setOpen(true);snap(board.kit!.face,"box-rest")
+host.boardAction();board.ignoresMouseEvents=true;check("쉬는 중에 도크 · 단축키를 누르면 끝내지 않고 이어 쓴다",host.board===board && board.writing)
+// 글쇠(사용자 요청, 2026-12-25): 스페이스바 · Return 은 마우스로, ⌃⌥W 는 양쪽으로, Esc 는 끝내기. 누를 때가 아니라 뗄 때 바뀐다
+func flip() { host.hotKey(6);host.board?.ignoresMouseEvents=true }
+for code in [UInt16(49),36,76] { board.write();strike(board,code,again:5,up:false);let early=board.writing;strike(board,code,down:false);check("글쇠: 뗄 때 마우스로 (\(code))",early && !board.writing && host.board===board && !board.isKeyWindow) }
+flip();check("글쇠: 단축키로 다시 쓰기",board.writing && board.canBecomeKey);flip();check("글쇠: 단축키로 마우스",!board.writing && host.board===board);flip()
+strike(board,49,flags:[.shift]);strike(board,49,flags:[.control]);check("글쇠: 다른 글쇠와 함께 누른 스페이스바는 듣지 않는다",board.writing);strike(board,49,down:false);strike(board,53,down:false);strike(board,53,again:3,down:false);check("글쇠: 다른 곳에서 누르기 시작한 글쇠는 듣지 않는다",board.writing && host.board===board)
+do { key(board,35);board.canvas!.mouseDown(with:ev(board,.leftMouseDown,at(board,300,200)));board.canvas!.mouseDragged(with:ev(board,.leftMouseDragged,at(board,340,220)));strike(board,49);strike(board,53);flip();let kept=board.writing && host.board===board && board.live != nil
+    board.canvas!.mouseUp(with:ev(board,.leftMouseUp,at(board,360,230)));check("글쇠: 긋는 중에는 바꾸지도 끝내지도 않고 획이 남는다",kept && board.marks.count==all+1);key(board,6) }
+do { key(board,17);click(board,400,300);let text=board.editor as? InkText;text?.insertText("가 나",replacementRange:NSRange(location:NSNotFound,length:0));strike(board,49,up:false);let same=board.writing && board.editor != nil && board.armed==nil
+    text?.keyDown(with:NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,windowNumber:board.windowNumber,context:nil,characters:"",charactersIgnoringModifiers:"",isARepeat:false,keyCode:53)!);strike(board,53,again:4,down:false)
+    check("글쇠: 글을 쓰는 동안의 스페이스바는 글자이고, Esc 는 꾹 눌러도 글만 마친다",same && text != nil && host.board===board && board.writing && board.editor==nil && board.marks.count==all+1,"\(board.marks.count) \(all)");key(board,6);key(board,35) }
+check("글쇠: 상자가 글쇠를 알려 준다",BoxKit.hint(.mouse,fixed:false,writing:true,ground:.clear,key:host.boardKey).contains("스페이스바 · ⌥A") && BoxKit.hint(.mouse,fixed:false,writing:false,ground:.clear,key:host.boardKey).contains("(⌥A)") && BoxKit.hint(.close,fixed:false,writing:true,ground:.clear,key:"").contains("Esc"),host.boardKey)
+press(board,.mouse);strike(board,53);check("글쇠: 마우스를 쓰는 동안 Esc 는 판서를 끝내지 않는다",host.board===board && !board.writing);flip()
+// 누르는 순간 화면에서 사라지고, 글쇠는 뗄 때 돌려준다(사용자 보고, 2026-12-26)
+let reallyHeld=BoardWindow.escHeld; BoardWindow.escHeld={ true }
+strike(board,53,again:5,up:false);check("Esc: 누르는 순간 화면에서 사라진다",board.alphaValue==0 && board.kit!.alphaValue==0 && board.kit!.ignoresMouseEvents)
+strike(board,49);flip();host.moveBoard(to:screen);pump(0.2);check("Esc: 누르고 있는 동안 글쇠는 판서가 쥐고, 다른 글쇠는 듣지 않는다",host.board===board && board.writing && board.isKeyWindow && board.alphaValue==0)
+strike(board,53,down:false);pump(0.1);check("글쇠: Esc 를 떼면 판서를 끝낸다",host.board==nil && !order().contains(board.windowNumber) && state()["board"] as? Bool==false)
+// 글쇠 상태를 읽지 못해도(늘 뗀 것으로 보여도) 되풀이 신호가 오는 동안은 글쇠를 놓지 않는다
+BoardWindow.escHeld={ false };flip();board=host.board!;pump(0.1);strike(board,53,up:false);for _ in 0..<12 { pump(0.08);strike(board,53,again:1,down:false,up:false) }
+check("Esc: 글쇠 상태를 읽지 못해도 꾹 누른 Esc 가 새지 않는다",host.board===board && board.alphaValue==0);strike(board,53,down:false);pump(0.1)
+flip();board=host.board!;pump(0.1);strike(board,53,up:false);let hidden=board.alphaValue==0 && host.board===board;pump(BoardWindow.quietEnough+0.25);check("Esc: 뗐다는 신호가 오지 않아도 곧 끝난다",hidden && host.board==nil && !order().contains(board.windowNumber));BoardWindow.escHeld=reallyHeld
+flip();check("글쇠: 단축키로 켠다",host.board != nil && host.board!.writing && host.board!.marks.isEmpty);board=host.board!;pump(0.1);key(board,6);check("글쇠: Esc 로 끝낸 것도 되살아난다",board.marks.count==all,"\(board.marks.count) \(all)")
+// 짧은 글쇠(사용자 요청, 2026-12-26): 판서를 켜 둔 동안에만 ⌥A 를 갖는다. 오갈 때는 다시 걸지 않는다. 운영체제가 보내는 신호를 그대로 넣는다
+func swap() { var made: EventRef?, id=EventHotKeyID(signature:OSType(0x42534846),id:7);CreateEvent(nil,OSType(kEventClassKeyboard),UInt32(kEventHotKeyPressed),0,0,&made);SetEventParameter(made,EventParamName(kEventParamDirectObject),EventParamType(typeEventHotKeyID),MemoryLayout<EventHotKeyID>.size,&id);SendEventToEventTarget(made,GetApplicationEventTarget());pump(0.05);host.board?.ignoresMouseEvents=true }
+do { let ref=host.swapRef;check("짧은 글쇠: 켜 둔 동안 ⌥A 를 갖고 상태로 알린다",ref != nil && host.swapKey?.text=="alt+A" && state()["boardSwap"] as? String=="alt+A" && state()["boardKey"] as? String=="ctrl+alt+W")
+    if !host.hotKeyHandler { host.installHotKeys() }
+    swap();let rest = !board.writing && host.board===board;swap();check("짧은 글쇠: 누를 때마다 쓰기와 마우스를 오간다",rest && board.writing && host.swapRef==ref)
+    host.closeBoard();check("짧은 글쇠: 끝내면 곧바로 돌려준다",host.swapRef==nil && host.boardKey=="⌃⌥W" && state()["boardSwap"] as? String=="");host.openBoard();board=host.board!;pump(0.1);while board.marks.count<all && !board.past.isEmpty { key(board,6) }
+    check("짧은 글쇠: 다시 켜면 다시 갖는다",host.swapRef != nil && board.marks.count==all,"\(board.marks.count) \(all)") }
+// 상자는 글쇠로 바꾼 것도 곧바로 보여 준다(사용자 요청, 2026-12-26). 그림을 새로 그려 보면 늘 맞으므로, 화면에 실제로 올라간 창에서 색을 읽는다
+typealias Glance=@convention(c) (CGRect,UInt32,UInt32,UInt32)->Unmanaged<CGImage>?
+let glance=dlsym(UnsafeMutableRawPointer(bitPattern:-2),"CGWindowListCreateImage").map{ unsafeBitCast($0,to:Glance.self) }
+func ink(_ x: CGFloat,_ y: CGFloat)->(red: CGFloat,blue: CGFloat)? { guard let box=board.kit, let im=glance?(.null,8,UInt32(box.windowNumber),1)?.takeRetainedValue() else { return nil }; let k=CGFloat(im.width)/box.frame.width, c=NSBitmapImageRep(cgImage:im).colorAt(x:Int(x*k),y:Int(y*k)); return c.map{ ($0.redComponent,$0.blueComponent) } }
+do { let box=board.kit!;box.setFixed(true);pump(0.1);let cells=box.face.cells(), wide=cells.first(where:{ $0.1 == .mouse })!.0, pen=cells.first(where:{ $0.1 == .tool(.marker) })!.0
+    if ink(5,5)==nil { print("INFO 창 그림을 읽지 못해 건너뜀: 상자의 상태 표시") } else {
+        // 넓은 단추는 쓰는 동안 크림색(마우스), 쉬는 동안 노랑(다시 쓰기). 연필은 쓰는 동안 노랑(판서), 쉬는 동안 흰색(마우스)
+        func button()->Bool { ink(wide.maxX-5,wide.midY)!.blue<0.5 }; func pencil()->Bool { ink(4.5,56)!.blue<0.6 }
+        var open=[button()], thin:[Bool]=[];for _ in 0..<4 { swap();pump(0.1);open.append(button()) };check("상태 표시: 펼쳐 둔 상자의 단추가 글쇠를 따라 바뀐다",open==[false,true,false,true,false],"\(open)")
+        key(board,35);pump(0.1);let before=ink(pen.minX+4,pen.minY+5)!.red;key(board,4);pump(0.1);let after=ink(pen.minX+4,pen.minY+5)!.red;check("상태 표시: 글쇠로 고른 도구도 곧바로 켜진다",before<0.5 && after>0.8,"\(before) \(after)");key(board,35)
+        box.setFixed(false);box.setOpen(false);pump(0.1);thin=[pencil()];for _ in 0..<4 { swap();pump(0.1);thin.append(pencil()) };check("상태 표시: 접힌 연필도 글쇠를 따라 바뀐다",thin==[true,false,true,false,true] && !box.open,"\(thin)")
+    }
+    box.setFixed(false);check("상태 표시: 머리와 연필은 지금 상태를 적는다",BoxKit.mode(writing:true)=="판서" && BoxKit.mode(writing:false)=="마우스" && board.writing) }
+// 지우고 마우스 → 연필 → 새로 쓰기
+press(board,.wipe);pump(0.05);check("지우고 마우스: 다 지우고 화면을 덮는 창도 없다",board.marks.isEmpty && !board.writing && !board.isVisible && board.kit!.isVisible)
+press(board,.undo);check("쉬면서 되돌리면 쓴 것이 보인다",board.marks.count==all && board.isVisible && !board.writing);press(board,.redo);check("다시 하기로 도로 빈 화면",board.marks.isEmpty)
+tapPencil();check("연필을 누르면 빈 화면에 바로 쓴다",board.writing && board.isVisible && board.marks.isEmpty)
+press(board,.undo);check("되돌리면 지운 것이 살아난다",board.marks.count==all)
+press(board,.mouse);press(board,.wipe);check("쉬면서 누르면 새로 쓰기",board.writing && board.marks.isEmpty);press(board,.undo);press(board,.mouse)
 press(board,.mouse);check("다시 누르면 판서",board.writing && board.canBecomeKey)
 press(board,.mouse);press(board,.tool(.pen));check("도구를 눌러도 판서로 돌아온다",board.writing && board.tool == .pen)
 press(board,.ground);press(board,.mouse);pump(0.1);check("칠판은 비켜 준다",!board.isVisible && !order().contains(board.windowNumber));press(board,.undo);check("칠판을 치운 채 되돌리면 도로 나온다",board.isVisible && board.writing)
@@ -98,7 +171,7 @@ pump(Board.hold+Board.fade+0.2);check("저절로 없어지고 시계도 멈춘�
 
 // 8. 숨김과 고정
 let box=board.kit!
-box.greeting=false;box.setOpen(false);check("숨으면 얇은 막대",box.frame.width==BoxKit.thin && box.frame.height==BoxKit.head && abs(box.frame.maxX-board.display.visibleFrame.maxX)<1);snap(box.face,"box-thin")
+box.greeting=false;box.setOpen(false);check("숨으면 연필만 남는다",box.frame.width==BoxKit.thin && box.frame.height==BoxKit.head && abs(box.frame.maxX-board.display.visibleFrame.maxX)<1);snap(box.face,"box-thin")
 let far = !box.frame.insetBy(dx:-100,dy:-600).contains(NSEvent.mouseLocation)
 box.entered();check("마우스를 올리면 펼쳐진다",box.open && box.frame.width==BoxKit.wide)
 if far { box.left();pump(0.4);check("떠나면 숨는다",!box.open) } else { print("INFO 커서가 상자 위에 있어 숨김 검사는 건너뜀") }
@@ -115,6 +188,69 @@ key(board,35); if let paper=board.canvas as? BoardView {
     check("펜 끝 점이 보인다",dotted != bare);check("찍는 동안에는 점을 그리지 않는다",hushed==bare);check("끝나면 다시 보인다",face(paper) != bare);paper.tipAt=nil
 }
 
+// 8-1. 확대. 발표를 켜지 않고 판서만으로 된다
+check("반 배씩 오르내린다",[1,1.5,2.7,3.6,4].map{ Loupe.step($0,up:true) }==[1.5,2,3,4,4] && [4,2.7,1.5,1.2,1].map{ Loupe.step($0,up:false) }==[3.5,2.5,1,1,1])
+do { var worst=CGFloat(0); for level in stride(from:CGFloat(1.1),through:4,by:0.3) { for next in stride(from:CGFloat(1.1),through:4,by:0.3) { for mouse in stride(from:CGFloat(0),through:1500,by:125) {
+    let held=CGFloat(700), under=Loupe.corner(held,level)+mouse/level, fresh=Loupe.hold(held,mouse,from:level,to:next,room:1500), left=Loupe.corner(fresh,next)
+    if left < -0.01 || left>1500*(1-1/next)+0.01 { check("화면 밖을 비춘다",false,"\(level)→\(next) \(mouse)") }
+    if left>0.5 && left<1500*(1-1/next)-0.5 { worst=max(worst,abs((under-left)*next-mouse)) }
+} } }; check("휠로 키우면 마우스 밑의 그림이 그대로 있다",worst<0.01,"\(worst)") }
+func wheel(_ up: Int32,_ held: Bool=true) { let e=CGEvent(scrollWheelEvent2Source:nil,units:.line,wheelCount:1,wheel1:up,wheel2:0,wheel3:0)!; e.flags=held ? [.maskControl,.maskAlternate] : []; board.canvas!.scrollWheel(with:NSEvent(cgEvent:e)!) }
+func level()->CGFloat { board.sight.scale }
+@discardableResult func reach(_ want: CGFloat)->Bool { let end=Date(timeIntervalSinceNow:4); while level() != want && Date()<end { pump(0.02) }; return level()==want }
+let mine=board.marks,trail=board.past;press(board,.clear);key(board,35);board.canvas!.display()
+wheel(1,false);check("그냥 휠은 듣지 않는다",host.scale==1 && !host.active && !host.starting)
+if CGPreflightScreenCaptureAccess() {
+    host.boardZoom(2,aim:true);host.closeBoard();pump(0.6);check("켜자마자 끝내면 확대 창을 만들지 않는다",host.window==nil && host.ring==nil && !host.active && !host.starting);board=open();key(board,6)
+    host.boardZoom(2,aim:true);pump(0.01);host.closeBoard();pump(0.6);check("켜는 중에 끝내도 확대 창이 남지 않는다",host.window==nil && host.ring==nil && !host.active && !host.starting);board=open();key(board,6)
+}
+let locked=(CGSessionCopyCurrentDictionary() as? [String:Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
+if locked || !CGPreflightScreenCaptureAccess() { print("INFO 화면이 잠겨 있거나 화면 기록 권한이 없어 실제 확대는 재지 않음") } else {
+    press(board,.larger);check("단추 → 1.5×, 발표는 켜지 않는다",reach(1.5) && host.quiet && (host.ring?.alphaValue ?? 0)==0 && host.tap==nil && state()["presenting"] as? Bool==false,"\(level()) 원 \(host.ring?.alphaValue ?? 0)")
+    check("쓰기 전에는 화면을 붙들지 않는다",host.held==nil);press(board,.larger);reach(2)
+    let had0=board.marks.count      // 앞에서 판서를 껐다 켜며 되살린 것이 있을 수 있다
+    // 누르는 순간 화면을 그 점에 붙드므로, 그 점의 표시 좌표는 화면 좌표와 같다. 그 뒤로는 at 이 확대한 자리로 옮겨 준다
+    let start=NSPoint(x:700,y:400), finish=NSPoint(x:800,y:460)
+    board.canvas!.mouseDown(with:ev(board,.leftMouseDown,start));board.canvas!.mouseDragged(with:ev(board,.leftMouseDragged,finish));let grip=board.sight;check("쓰기 시작하면 화면을 붙든다",host.held != nil);board.canvas!.mouseUp(with:ev(board,.leftMouseUp,finish));pump(0.3);check("손을 떼도 붙들고 있다",board.sight.corner==grip.corner && board.sight.scale==2)
+    let stroke=board.marks.last!;check("펜은 보이는 굵기 그대로",abs(stroke.width*2-Board.hefts[board.heftIndex].0)<0.01,"\(stroke.width)")
+    check("누른 곳에 써진다",abs(stroke.points[0].x-700)<1.5 && abs(stroke.points[0].y-400)<1.5,"\(stroke.points[0])")
+    let tail=stroke.points.last!;check("표시는 원래 크기의 화면 좌표로 담는다",abs(tail.x-750)<1.5 && abs(tail.y-430)<1.5,"\(tail)");board.kit!.setOpen(true);snap(board.canvas!,"board-zoom");snap(board.kit!.face,"box-zoom")
+    wheel(1);wheel(1);check("⌃⌥ + 휠은 한 칸에 0.1",abs(level()-2.2)<0.001,"\(level())");for _ in 0..<30 { wheel(1) };check("네 배까지",level()==4);press(board,.larger);check("더 커지지 않는다",level()==4)
+    host.held=start;host.updatePointer();                       // 휠은 실제 마우스를 축으로 키우므로, 쓴 곳이 보이게 되돌려 놓는다
+    key(board,14);drag(board,[(702,401),(704,402)]);check("지우개도 보이는 자리에서 지운다",board.marks.count==had0,"\(board.marks.count)/\(had0)");key(board,6);check("되돌리기",board.marks.count==had0+1)
+    press(board,.ground);check("칠판에서는 원래 크기로 쓴다",board.canvas!.box==board.canvas!.bounds);press(board,.larger);check("칠판에서는 까닭을 말한다",board.canvas!.note==BoxKit.slate);while board.ground != .clear { press(board,.ground) };check("화면으로 돌아오면 보던 배율 그대로",level()==4 && board.canvas!.box.width==board.stage.width*4)
+    press(board,.actual);check("가운데를 누르면 원래 크기",level()==1 && host.scale==1 && board.canvas!.box.origin == .zero);pump(2.4);check("원래 크기로 두면 화면 읽기를 끈다",!host.active && !host.quiet && host.stream==nil && board.writing)
+    // 펜을 내려놓아도 확대는 남는다(사용자 요청, 2026-12-25). 화면은 마우스를 따라가고, 보이는 곳이 곧 눌리는 곳이다
+    func follows()->Bool { host.updatePointer(); let m=NSEvent.mouseLocation, k=level(), c=board.sight.corner; return abs(c.x-Loupe.corner(m.x-board.stage.minX,k))<1.5 && abs(c.y-Loupe.corner(m.y-board.stage.minY,k))<1.5 }
+    func struck()->[Int] { [(0.3,0.3),(0.5,0.6),(0.8,0.2)].map{ NSWindow.windowNumber(at:NSPoint(x:board.stage.minX+board.stage.width*$0.0,y:board.stage.minY+board.stage.height*$0.1),belowWindowWithWindowNumber:0) } }      // 거기서 누르면 받을 창
+    let trusted=AXIsProcessTrusted(), both:CGEventFlags=[.maskControl,.maskAlternate], centre=NSPoint(x:board.stage.midX,y:board.stage.midY)
+    press(board,.larger);press(board,.larger);reach(2);click(board,300,300);check("쉬는 확대: 쓰는 동안에는 붙들려 있다",host.held != nil && host.wheelTap==nil)
+    board.ignoresMouseEvents=false;pump(0.1);let caught=struck();board.rest();pump(0.1);let through=struck()
+    check("쉬는 확대: 마우스를 써도 확대가 남는다",host.active && host.quiet && host.scale==2 && level()==2 && !board.writing && host.window?.isVisible==true,"\(level()) \(host.active)")
+    check("쉬는 확대: 붙들었던 화면을 놓고 마우스를 따라간다",host.held==nil && follows(),"\(board.sight)")
+    check("쉬는 확대: 누르면 쓰던 프로그램이 받는다",caught.contains(board.windowNumber) && caught.allSatisfy{ $0==board.windowNumber || $0==pin.windowNumber } && !through.contains(board.windowNumber) && !through.contains(host.window?.windowNumber ?? -1),"\(caught) → \(through)")
+    press(board,.larger);check("쉬는 확대: 단추로 더 키워도 쓰기로 돌아가지 않는다",level()==2.5 && !board.writing && follows());press(board,.smaller);check("쉬는 확대: 줄이기도 된다",level()==2 && !board.writing)
+    check("쉬는 확대: 휠 감시는 권한이 있을 때만",(host.wheelTap != nil)==trusted,"권한 \(trusted)")
+    check("쉬는 확대: 그냥 휠과 다른 모니터의 휠은 넘긴다",!host.restingWheel(1,[],at:centre) && !host.restingWheel(1,.maskControl,at:centre) && !host.restingWheel(1,both,at:NSPoint(x:board.stage.maxX+50,y:centre.y)))
+    let taken=host.restingWheel(1,both,at:centre) && host.restingWheel(1,both,at:NSPoint(x:centre.x,y:board.stage.maxY)) && host.restingWheel(0,both,at:centre) && host.restingWheel(-1,both,at:centre);pump(0.1)
+    check("쉬는 확대: ⌃⌥ + 휠은 배율만 바꾼다",taken && abs(level()-2.1)<0.001 && !board.writing && follows(),"\(level())")
+    board.kit!.setOpen(false);board.kit!.entered();check("쉬는 확대: 스치면 펼쳐져 배율 단추가 보인다",board.kit!.open && !board.writing);snap(board.kit!.face,"box-rest-zoom")
+    var cut=false;Task { @MainActor in await host.beginSnip();cut=true };let until=Date(timeIntervalSinceNow:4);while !cut && Date()<until { pump(0.02) }
+    check("쉬는 확대: 조각을 고르는 동안에는 원래 크기",host.snip != nil && level()==1);host.endSnip();pump(0.1);check("쉬는 확대: 조각을 낸 뒤 보던 배율로",abs(level()-2.1)<0.001 && !board.writing && host.window?.isVisible==true)
+    press(board,.actual);check("쉬는 확대: 가운데를 누르면 원래 크기, 마우스는 그대로",level()==1 && host.scale==1 && !board.writing);pump(2.4);check("쉬는 확대: 원래 크기로 두면 화면 읽기를 끈다",!host.active && !host.quiet && host.stream==nil && !board.writing)
+    board.kit!.setOpen(false);board.kit!.entered();check("쉬는 확대: 원래 크기에서는 스친 것만으로 펼치지 않는다",!board.kit!.open);_=host.restingWheel(1,both,at:centre);pump(0.02);check("쉬는 확대: 마우스를 쓰다가도 휠로 확대를 시작한다",reach(1.1) && host.quiet && !board.writing,"\(level())")
+    press(board,.larger);board.write();board.ignoresMouseEvents=true;check("쉬는 확대: 다시 쓰면 확대 그대로, 휠 감시는 푼다",board.writing && level()==1.5 && host.held==nil && host.wheelTap==nil && follows())
+    press(board,.wipe);pump(0.05);check("쉬는 확대: 지우고 마우스도 확대는 남고 덮는 창은 없다",!board.writing && board.marks.isEmpty && !board.isVisible && level()==1.5 && host.window?.isVisible==true && follows());press(board,.undo);check("쉬는 확대: 되돌리면 쓴 것이 보인다",!board.marks.isEmpty && board.isVisible && !board.writing)
+    press(board,.ground);check("쉬는 확대: 칠판을 쓰는 동안에는 확대하지 않는다",board.slated);press(board,.mouse);pump(0.05);check("쉬는 확대: 칠판이 비키면 화면의 배율",!board.slated && level()==1.5 && BoxKit.hint(.larger,fixed:false,writing:false,ground:board.ground,key:"") != BoxKit.slate);press(board,.larger);check("쉬는 확대: 그 화면도 키운다",level()==2 && !board.writing);board.write();board.ignoresMouseEvents=true;while board.ground != .clear { press(board,.ground) }
+    press(board,.actual);press(board,.mouse);check("쉬는 확대: 원래 크기에서 내려놓으면 화면 읽기를 바로 끈다",!host.active && host.scale==1 && level()==1 && !board.writing);board.write();board.ignoresMouseEvents=true
+    press(board,.larger);board.rest();check("쉬는 확대: 켜는 사이에 내려놓아도 확대된다",reach(1.5) && !board.writing && host.active && follows(),"\(level()) \(host.scale)")
+    host.closeBoard();check("쉬는 확대: 쉬다가 끝내면 확대도 끝난다",!host.active && host.scale==1 && host.window==nil && host.wheelTap==nil);pump(0.2);board=open();key(board,6)
+    host.boardZoom(2,aim:true);board.rest();pump(0.01);host.closeBoard();pump(0.6);check("쉬는 확대: 켜는 중에 내려놓고 끝내도 창이 남지 않는다",host.window==nil && host.ring==nil && !host.active && !host.starting && host.wheelTap==nil);board=open();key(board,6)
+    press(board,.larger);board.rest();board.write();board.ignoresMouseEvents=true;press(board,.larger);check("켜는 사이에 내려놓았다 다시 쓰고 더 키워도 된다",reach(2),"\(level()) \(host.scale)")
+    host.closeBoard();check("끝내면 확대도 끝난다",!host.active && host.scale==1);pump(0.2);board=open();key(board,6)
+}
+board.marks=mine;board.past=trail;board.future=[]
+
 // 9. 한 부분만 다시 그려도 찌꺼기가 없다: 그린 자국이 다시 그리는 네모 안에 드는가
 func inked(_ mark: Mark)->NSRect {
     let w=700,h=500, ctx=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -123,9 +259,9 @@ func inked(_ mark: Mark)->NSRect {
     for y in 0..<h { for x in 0..<w where d[(y*w+x)*4+3]>8 { a=min(a,x);c=max(c,x+1);b=min(b,h-y-1);e=max(e,h-y) } }
     return NSRect(x:a,y:b,width:c-a,height:e-b)
 }
-for kind in [Mark.Kind.pen,.marker,.line,.arrow,.ellipse,.rect,.star,.stamp,.mosaic] { for (thick,size) in Board.hefts {
+for kind in [Mark.Kind.pen,.marker,.line,.arrow,.ellipse,.rect,.star,.stamp,.count,.mosaic] { for (thick,size) in Board.hefts {
     var m=Mark(kind:kind,color:.red,width:kind == .marker ? InkShape.markerWidth(thick) : thick,size:size); m.from=NSPoint(x:220,y:200);m.to=NSPoint(x:420,y:290);m.points=[m.from,NSPoint(x:300,y:330),NSPoint(x:310,y:180),m.to]
-    if kind == .mosaic { m.veil=Veil() }
+    if kind == .mosaic { m.veil=Veil() }; if kind == .count { m.kind = .stamp;m.n=128 }
     let real=inked(m), wet=board.toView(board.markBox(m)).insetBy(dx:-3,dy:-3)
     if !wet.contains(real) { check("다시 그리는 자리가 모자란다 \(kind) \(thick)",false,"자국 \(real) 자리 \(wet)") }
 } }
@@ -137,15 +273,25 @@ board=open();check("다시 켜면 깨끗하고 ↶ 로 되살아난다",board.ma
 check("핀은 그대로",host.pins.count==1 && !pin.drawing)
 host.apply(["action":"board"]);check("확장에서 온 명령으로 끈다",host.board==nil);host.apply(["action":"board"]);check("확장에서 온 명령으로 켠다",host.board != nil);board=host.board!;board.ignoresMouseEvents=true
 
+// 이름표가 떠 있을 때 끝내도, 끝낸 뒤에 마우스 신호가 늦게 와도 화면에 남지 않는다. 앱이 아니라 화면(윈도우 서버)에 물어본다
+func labels()->Int { let shown=Set(order()); return NSApp.windows.filter{ shown.contains($0.windowNumber) && $0.contentView is NoticeView && $0.level==Pin.snipLevel }.count }
+for step in 0..<4 {
+    board.rest();board.kit!.setOpen(false);board.kit!.entered();if step%2==1 { pump(0.05) };let late=board.kit!
+    if step==0 { pump(0.05);check("이름표가 화면에 뜬다",labels()==1) }
+    host.closeBoard();if step>1 { late.entered();late.say("늦은 신호",20) };board=open()
+}
+board.kit!.say("이름",20);pump(0.05);board.kit!.say(nil,0);host.closeBoard();pump(0.4);check("끝낸 뒤 이름표가 화면에 남지 않는다",labels()==0,"\(labels())")
+board=open()
+
 // 11. 무작위
 var seed: UInt64=20261224
 func rnd(_ n: Int)->Int { seed=seed &* 6364136223846793005 &+ 1442695040888963407; return Int(seed>>33)%n }
-let keys:[UInt16]=[6,16,9,35,4,32,1,3,37,0,31,15,46,17,8,14,51,53,11,18,19,20]
+let keys:[UInt16]=[45,45,6,16,9,35,4,32,1,3,37,0,31,15,46,17,8,14,51,53,49,49,36,11,18,19,20]
 let W=Int(board.stage.width),H=Int(board.stage.height)
 for step in 0..<1500 {
     if !board.writing && rnd(2)==0 { board.write();board.ignoresMouseEvents=true }
     switch rnd(6) {
-    case 0: key(board,keys[rnd(keys.count)])
+    case 0: strike(board,keys[rnd(keys.count)]);if host.board==nil || rnd(12)==0 { flip() };board=host.board!
     case 1: let all=BoxKit.cells(30).list.map{$0.1}.filter{ $0 != .close && $0 != .save && $0 != .color(Ink.customIndex) }; press(board,all[rnd(all.count)])
     case 2,3: if board.writing { drag(board,[(CGFloat(rnd(W)),CGFloat(rnd(H))),(CGFloat(rnd(W)),CGFloat(rnd(H)))],steps:3,up:rnd(6)>0) }
     case 4: if board.writing { click(board,CGFloat(rnd(W)),CGFloat(rnd(H))) }
@@ -153,9 +299,11 @@ for step in 0..<1500 {
     }
     if board.canvas!.subviews.count>(board.editor==nil ? 0 : 1) { check("글상자 찌꺼기",false,"\(step)");break }
     if board.past.count>100 { check("되돌리기 길이",false,"\(board.past.count)");break }
+    if (host.wheelTap != nil) != (host.restingBoard != nil && AXIsProcessTrusted()) { check("휠 감시가 어긋남",false,"\(step)");break }
     if step%60==0 { autoreleasepool { board.canvas!.display() };pump(0.001) }
 }
 check("무작위 1500걸음",true)
+check("번호가 늘 1부터 이어진다",tags()==Array(1..<(tags().count+1)),"\(tags())")
 while board.ground != .clear || !board.writing { press(board,.ground) }
 
 // 12. 속도
@@ -169,5 +317,6 @@ print(String(format:"INFO 60획 쓴 화면에 새 획 긋기 60/초: CPU %.1f%%"
 let t0=CFAbsoluteTimeGetCurrent();board.canvas!.mouseUp(with:ev(board,.leftMouseUp,at(board,500,400)));board.canvas!.display();print(String(format:"INFO 손을 떼고 다시 그리기: %.1f ms",(CFAbsoluteTimeGetCurrent()-t0)*1000))
 host.closeBoard();ringWin.vanish();pump(0.2)
 UserDefaults.standard.removeObject(forKey:"boardFixed"); UserDefaults.standard.removeObject(forKey:"boardSpot")
-check("남은 창이 없다",order().filter{ $0 != pin.windowNumber && $0 != host.status.button?.window?.windowNumber }.isEmpty)
+let stray=order().filter{ $0 != pin.windowNumber && $0 != host.status.button?.window?.windowNumber }
+check("남은 창이 없다",stray.isEmpty,stray.compactMap{ number in NSApp.windows.first{ $0.windowNumber==number }.map{ "\(type(of:$0)) \($0.frame) \(($0.contentView as? NoticeView)?.text ?? "")" } }.joined(separator:" | "))
 print(bad==0 ? "DONE 0 실패" : "DONE \(bad) 실패");exit(bad==0 ? 0 : 1)

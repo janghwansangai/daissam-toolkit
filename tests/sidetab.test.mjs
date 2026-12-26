@@ -26,13 +26,27 @@ test('켜면 사이드바가 닫힌 창에만 책갈피가 보인다 — 사이�
   assert.equal((await send('side-spot',{spot:.2},page(7))).ok,true,'책갈피가 옮긴 자리');
   assert.equal((await send('side-spot',{spot:3},page(7))).ok,false,'자리는 0~1');
   assert.equal((await send('side-spot',{spot:.4})).ok,false,'탭이 아닌 곳은 자리를 보내지 않는다');
-  assert.deepEqual(await view(7),{on:true,show:true,spot:.2,guest:true});
+  const {keys,...shown}=await view(7);
+  assert.deepEqual(shown,{on:true,show:true,spot:.2,guest:true});assert.match(keys.focus,/F$/,'설명에 붙일 단축키도 함께');
   assert.equal((await send('side-panel',{open:true,windowId:7})).ok,true);
   assert.equal((await view(7)).show,false,'사이드바가 열린 창');
   assert.equal((await view(8)).show,true,'다른 창에는 보인다');
   assert.ok(mock.tabMessages.some(m=>m.type==='side-tab'&&m.show===false),'열린 창의 책갈피에게 숨으라고 알린다');
   assert.equal((await send('side-panel',{open:false,windowId:7})).ok,true);
   assert.equal((await view(7)).show,true);
+});
+test('보통 브라우저 창에만 보인다 — 앱처럼 연 창 · 사이트의 작은 창 · 알 수 없는 창에는 없다',async()=>{
+  const get=mock.chrome.windows.get,types={21:'app',22:'popup'};
+  mock.chrome.windows.get=async id=>{if(id===23)throw new Error('No window with id: 23.');return {id,type:types[id]||'normal'};};
+  try{
+    for(const id of [21,22,23])assert.deepEqual(await view(id),{on:true,show:false,spot:.2},'창 '+id+' — on 은 남겨 보통 창으로 옮기면 다시 묻게 한다');
+    assert.equal((await view(8)).show,true,'보통 창은 그대로');
+    mock.tabMessages.length=0;
+    assert.equal((await send('side-panel',{open:false,windowId:21})).ok,true);
+    assert.deepEqual(mock.tabMessages.filter(m=>m.type==='side-tab').map(m=>m.show),[false],'알릴 때도 같은 답');
+    types[21]='normal';
+    assert.equal((await view(21)).show,true,'보통 창이 되면 보인다');
+  }finally{mock.chrome.windows.get=get;}
 });
 test('사이드바가 아닌 곳(페이지)은 열림 · 닫힘을 알리지 못한다',async()=>{
   const refused=await send('side-panel',{open:true,windowId:7},page(7));
@@ -111,6 +125,24 @@ test('책갈피 설정 단추는 누른 순간에 열고, 열린 사이드바가
   assert.equal(mock.data.session.sideOpenPage,undefined,'그냥 열 때는 표시가 없다');
   await send('side-panel',{open:false,windowId:11});
 });
+test('설명의 단축키: 사용자가 바꾸면 책갈피에 새것을 알린다 · Chrome 에서 정한 글쇠도 함께 · 읽지 못해도 책갈피는 뜬다',async()=>{
+  const all=mock.chrome.commands.getAll;
+  try{
+    mock.chrome.commands.getAll=async()=>[{name:'capture-area',shortcut:'Alt+Shift+1'},{name:'lock-profile-key',shortcut:''}];
+    mock.tabMessages.length=0;
+    const combo={focus:'ctrl+shift+G'};
+    await mock.chrome.storage.sync.set({hotkeys:{mac:combo,win:combo}});await new Promise(resolve=>setTimeout(resolve,30));
+    const told=mock.tabMessages.filter(m=>m.type==='side-tab'&&m.show);
+    assert.ok(told.length&&told.every(m=>/G$/.test(m.keys.focus)),'바꾼 조합을 곧바로 알린다');
+    const {keys}=await view(8);assert.equal(keys.area,'Alt+Shift+1');assert.equal('lock' in keys,false,'정하지 않은 글쇠는 싣지 않는다');
+    mock.chrome.commands.getAll=async()=>{throw new Error('닫힘');};
+    const bare=await view(8);assert.equal(bare.show,true);assert.equal('keys' in bare,false);
+  }finally{mock.chrome.commands.getAll=all;await mock.chrome.storage.sync.remove('hotkeys');}
+});
+test('모니터가 두 대 이상이라고 확장 화면이 남겨 두었으면 책갈피에 함께 알린다',async()=>{
+  mock.data.local.manyScreens=true;assert.equal((await view(8)).many,true);
+  delete mock.data.local.manyScreens;assert.equal('many' in await view(8),false);
+});
 test('잠기면 책갈피를 숨긴다',async()=>{
   assert.equal((await send('pin-make',{pin:'246810'})).ok,true);
   assert.equal((await view(8)).show,true);
@@ -120,18 +152,18 @@ test('잠기면 책갈피를 숨긴다',async()=>{
   assert.equal((await send('side-pick',{action:'snip'})).ok,false,'잠겨 있으면 고르기도 거절');
 });
 
-function sideTabEnv({top=true,on=false}={}){
-  const listeners=[],sent=[],built=[];let push;
-  const element=()=>({style:{setProperty(){},cssText:''},setAttribute(){},append(){},addEventListener(){},attachShadow:()=>({append(){}}),classList:{add(){},remove(){},toggle(){}},isConnected:false});
+function sideTabEnv({top=true,on=false,extended}={}){
+  const listeners=[],sent=[],built=[],all=[],named={};let push;
+  const element=()=>({style:{setProperty(){},cssText:''},hears:{},parts:[],offsetTop:0,getBoundingClientRect:()=>({top:0}),setAttribute(k,v){if(k==='data-action')named[v]=this;},append(...more){this.parts.push(...more);},addEventListener(type,fn){this.hears[type]=fn;},attachShadow:()=>({append(){}}),classList:{add(){},remove(){},toggle(){}},isConnected:false});
   const doc={querySelectorAll:()=>[],documentElement:{append(){}},addEventListener:(type,fn,o={})=>listeners.push({type,fn,passive:o.passive===true}),removeEventListener(){},hidden:false,
-    createElement:tag=>{built.push(tag);return element();},createElementNS:()=>element()};
+    createElement:tag=>{built.push(tag);const made=element();all.push(made);return made;},createElementNS:()=>element()};
   const win={addEventListener:(type,fn,o={})=>listeners.push({type,fn,passive:o.passive===true}),removeEventListener(){}};
   win.top=top?win:{};
   const chrome={runtime:{id:'x',sendMessage:async m=>{sent.push(m);return {ok:true,data:{on,show:on,spot:.5}};},onMessage:{addListener:f=>{push=f;},removeListener(){}}}};
-  const context=vm.createContext({window:win,document:doc,chrome,innerHeight:800,requestAnimationFrame:f=>setTimeout(f,0),setTimeout,clearTimeout});
+  const context=vm.createContext({window:win,document:doc,chrome,innerHeight:800,screen:{isExtended:extended},requestAnimationFrame:f=>setTimeout(f,0),setTimeout,clearTimeout});
   context.globalThis=context;
   vm.runInContext(readFileSync('extension/sidetab.js','utf8'),context);
-  return {listeners,sent,built,push:(m,reply=()=>{})=>push(m,{},reply),fire:type=>listeners.filter(l=>l.type===type).forEach(l=>l.fn({}))};
+  return {listeners,sent,built,all,named,push:(m,reply=()=>{})=>push(m,{},reply),fire:type=>listeners.filter(l=>l.type===type).forEach(l=>l.fn({}))};
 }
 const tick=()=>new Promise(resolve=>setTimeout(resolve,5));
 test('책갈피 스크립트: 열 때 한 번만 묻고, 꺼져 있으면 크기가 바뀌어도 다시 묻지 않는다 · 켜졌다는 알림을 받으면 그린다',async()=>{
@@ -148,6 +180,20 @@ test('책갈피 스크립트: 열 때 한 번만 묻고, 꺼져 있으면 크기
   assert.ok(env.built.includes('button'),'켜졌다는 알림을 받으면 책갈피를 그린다');
   env.push({type:'side-tab-ping'},value=>{answer=value;});
   assert.equal(answer,true);
+});
+test('책갈피의 ‘다른 모니터’ 단추: 두 대 이상일 때만. http 페이지(모니터 수를 모른다)는 사이드바가 본 것을 따른다',async()=>{
+  for(const [extended,many,shown] of [[true,false,true],[false,true,false],[undefined,true,true],[undefined,undefined,false]]){
+    const env=sideTabEnv({extended});await tick();env.push({type:'side-tab',on:true,show:true,spot:.3,many});
+    assert.equal(env.named.away.style.display!=='none',shown,JSON.stringify([extended,many]));
+  }
+});
+test('책갈피 단추에 마우스를 올리면 설명 옆에 단축키가 나온다 · 없는 단추는 설명만',async()=>{
+  const env=sideTabEnv();await tick();env.push({type:'side-tab',on:true,show:true,spot:.3,keys:{focus:'⌃⌥F'}});
+  const tip=env.all.find(one=>one.className==='tip');
+  const over=action=>{tip.parts.length=0;env.named[action].hears.pointerenter();return [tip.textContent,...tip.parts.map(part=>part.textContent??part)];};
+  assert.deepEqual(over('focus'),['집중 모드 켜기 · 끄기',' ','⌃⌥F']);
+  assert.deepEqual(over('settings'),['프로필 설정']);
+  env.push({type:'side-tab',on:true,show:true,spot:.3,keys:{focus:'Ctrl+Shift+G'}});assert.equal(over('focus')[2],'Ctrl+Shift+G','바뀐 것을 바로 쓴다');
 });
 test('책갈피 스크립트: 숨으라는 알림에는 화면에서 사라진 뒤에 답한다 · 페이지 안 틀(iframe)에서는 아무것도 하지 않는다',async()=>{
   const env=sideTabEnv({on:true});await tick();
