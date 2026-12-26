@@ -172,8 +172,9 @@ try {
   const macBefore = windowList ? floatingWin() : null;
   await pip.eval(`resizeTo(720,460),1`); await sleep(700);
   const big = await font();
-  const grown = await pip.eval(`({w:innerWidth,h:innerHeight})`);
-  ok('시계 창 크기를 키울 수 있다', grown.w > 600 && grown.h > 360, grown);
+  // Chrome 은 이 창을 화면 넓이의 4분의 1까지만 키워 준다(1280×800 모니터에서 720×460 을 부르면 633×404, 2026-12-26 잼). 시험용 Chrome 이 어느 모니터에 뜨든 같은 뜻으로 견준다.
+  const grown = await pip.eval(`({w:innerWidth,h:innerHeight,ow:outerWidth,oh:outerHeight,room:screen.width*screen.height/4})`);
+  ok('시계 창 크기를 키울 수 있다', grown.w > 600 && grown.ow * grown.oh >= Math.min(720 * 460, grown.room) * 0.95, grown);
   ok(`창을 키우면 숫자도 커진다(${small.toFixed(0)}px → ${big.toFixed(0)}px)`, big > small * 1.4, {small, big});
   if (windowList) { const f = floatingWin(); ok('맥 화면의 창 크기도 그만큼 커졌다', !!f && !!macBefore && f.w > macBefore.w * 1.5 && f.h > macBefore.h * 1.3, {macBefore, f}); }
   await pip.eval(`resizeTo(230,140),1`); await sleep(700);
