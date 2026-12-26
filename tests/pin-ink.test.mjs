@@ -60,13 +60,19 @@ test('판서 도구 상자는 맥과 윈도우가 같은 도구 · 글 · 자리
   const list=[...tools.matchAll(/\(\.(\w+),"[^"]*","([^"]+)"\)/g)].map(m=>[kinds[m[1]],m[2]]);assert.equal(list.length,14);
   const order=numbers(between(win,'Order={','}').slice(6)),hints=[...between(win,'Hints={','};').matchAll(/"([^"]+)"/g)].map(m=>m[1]);
   assert.deepEqual(list.map(x=>x[0]),order,'도구의 차례');for(const [kind,hint] of list)assert.equal(hints[kind],hint);
-  assert.deepEqual([...mac.matchAll(/case \.(undo|redo|clear|mouse|wipe|save|fix|close|pick)(?:\([^)]*\))?: return ([^\n]+)/g)].filter(m=>m[2].includes('"')&&!m[2].startsWith('[')).map(m=>[...m[2].matchAll(/"([^"]+)"/g)].map(q=>q[1])).flat().filter(text=>!win.includes('"'+text.replaceAll('\\(key)','"+combo+"')+'"')),[],'단추 이름');
+  assert.deepEqual([...mac.matchAll(/case \.(undo|redo|clear|mouse|wipe|save|fix|close|pick)(?:\([^)]*\))?: return ([^\n]+)/g)].filter(m=>m[2].includes('"')&&!m[2].startsWith('[')).map(m=>[...m[2].matchAll(/"([^"]+)"/g)].map(q=>q[1])).flat().filter(text=>!win.includes('"'+text.replaceAll('\\(key)','"+combo+"').replaceAll('\\(quick)','"+quick+"')+'"')),[],'단추 이름');
   // 글쇠: 단축키는 오가고(Switch), 도크는 켜고 끈다(Toggle). 켤 때의 안내 글도 같다
   assert.match(swift,/case 6,7: boardSwitch\(\)/);assert.match(swift,/case "board": boardAction\(\)/);assert.match(cs,/name=="board"\)SwitchBoard\(\)/);assert.match(cs,/case "board": ToggleBoard\(\)/);assert.match(cs,/Dispatch\(SwitchBoard\)/);
   for(const text of [swift,cs])assert.ok(text.includes(': 마우스 ↔ 쓰기 · "+('));
   // 짧은 글쇠(사용자 요청, 2026-12-26): 두 앱과 사이드바가 같은 것을 말하고, 판서를 켜고 끌 때만 얻고 돌려준다
   const swap=swift.match(/static let swap=\["alt\+([A-Z])"/)[1];assert.equal(swap.charCodeAt(0),Number(cs.match(/SwapKeys=\{(0x\w+)/)[1]));assert.equal(swap,'A');
   assert.match(readFileSync('extension/panel.js','utf8'),/boardSwap\|\|'alt\+A'/);assert.ok(!take('func moveBoard(',swift).includes('syncSwap')&&!take('func boardSwitch(',swift).includes('syncSwap'));
+  // 모두 지우고 새로 쓰기(사용자 요청, 2026-12-26): 같은 때만 듣고, 두 앱과 사이드바가 같은 글쇠를 말한다
+  const fresh=[...swift.match(/static let fresh=\["alt\+([A-Z])","ctrl\+([A-Z])"\]/)].slice(1).map(c=>c.charCodeAt(0));assert.deepEqual(fresh,[...cs.match(/FreshKeys=\{(0x\w+),(0x\w+)\}/)].slice(1).map(Number));assert.equal(String.fromCharCode(...fresh),'DE');
+  assert.match(swift,/case 9: boardFresh\(\)/);assert.match(cs,/id==FreshId\)\{FreshBoard\(\);return;\}/);assert.match(readFileSync('extension/panel.js','utf8'),/boardFresh\|\|'alt\+D'/);
+  for(const text of [swift,cs])for(const word of ['": 지우고 새로 쓰기 · "','" · 지우고 새로 쓰기 (','boardFresh'])assert.ok(text.includes(word),word);
+  // 확대한 채 펜을 내려놓으면 마우스를 보던 자리로 옮긴다. 옮기는 곳은 두 앱 모두 한 군데다
+  assert.equal(swift.split('CGWarpMouseCursorPosition(').length,2);assert.equal(cs.split('Native.SetCursorPos(').length,2);assert.match(take('func rest()',swift.slice(swift.indexOf('final class BoardWindow'))),/guard writing[^\n]*\n\s*host\?\.settleMouse\(\)/);assert.match(cs,/void BoardRested\(\)\{SettleMouse\(\);/);
   assert.equal(swift.match(/ syncSwap\(\)/g).length,3);assert.equal(cs.match(/SyncSwap\(\)/g).length,3);
   for(const text of ['↶: 지난 판서','Esc: 끝내기','누르면 다시 씁니다 ('])assert.ok(swift.includes('"'+text)&&cs.includes('"'+text),text);
   for(const text of ['화면 위에 쓰기','흰 칠판','모눈 칠판','초록 칠판'])assert.ok(win.includes(`"${text}"`)&&swift.includes(`"${text}"`),text);
@@ -150,7 +156,7 @@ test('윈도우 핀 그리기를 가짜 창 위에서 돌린다(실제 C# 코드
   const from=cs.indexOf('  partial class PinForm:Form {'),to=cs.indexOf('  sealed class SnipForm:Form {');
   const pin=cs.slice(from,to)+take('  sealed class SnipForm:Form {')+'\n';
   const order=['IntPtr[] OverlayWindows(bool withLenses){','int LayerOf(IntPtr window){','void Stacked(out List<IntPtr> windows,out List<int> layers){','IntPtr RaiseOurs(){','void KeepOrder(){','void TuckLens(ZoomLens lens,IntPtr lowest){','void TuckLenses(){'].map(sig=>take(sig)).join('\n')+'\n'+cs.match(/const uint Quietly=0x\w+;/)[0];
-  const zoom=['void StartTimer(){','void Promote(){','bool StartQuiet(){','public float LevelOf(Rectangle stage){','public void BoardWheel(int delta){','public void BoardZoom(float wanted,bool aim){','public void Grip(Point at){','public void BoardLeaving(){','void SyncBoard(){','void Wheel(short delta,bool shift){','float LevelAt(Screen where){','bool AnyZoom(){','void SetLevel(Screen where,float level,Point cursor){','void ShowLens(ZoomLens lens){','void ClearZooms(){','void SyncLensLeave(){','void EscapeKey(){','void UpdateView(){','void Stop(){'].map(sig=>take(sig)).join('\n');
+  const zoom=['void StartTimer(){','void Promote(){','bool StartQuiet(){','public float LevelOf(Rectangle stage){','public void BoardWheel(int delta){','public void BoardZoom(float wanted,bool aim){','public void Grip(Point at){','void SettleMouse(){','public void BoardLeaving(){','void SyncBoard(){','void Wheel(short delta,bool shift){','float LevelAt(Screen where){','bool AnyZoom(){','void SetLevel(Screen where,float level,Point cursor){','void ShowLens(ZoomLens lens){','void ClearZooms(){','void SyncLensLeave(){','void EscapeKey(){','void UpdateView(){','void Stop(){'].map(sig=>take(sig)).join('\n');
   const run=readFileSync('tests/fixtures/pin-ink.cs','utf8')
     .replace('/*KIT*/',[take('sealed class Mark {'),take('static class InkShape {'),take('static class InkKit {'),take('static class InkPaint {')].join('\n'))
     .replace('/*PIN*/',()=>pin).replace('/*GLASS*/',()=>take('sealed class Glass:IDisposable {'))

@@ -13,6 +13,7 @@ func rgb(_ im: NSImage,_ fx: CGFloat,_ fy: CGFloat)->[CGFloat] { let cg=im.cgIma
 // 카드의 색인가. 모니터 색 보정 때문에 조금 달라지므로 켜진 빛과 꺼진 빛만 가른다.
 func like(_ c: [CGFloat],_ on: [Bool])->Bool { let top=c.max()!; return top>0.3 && zip(c,on).allSatisfy{ $1 ? $0>top*0.75 : $0<top*0.62 } }
 // 진짜 창이 받는 길 그대로 넣는다(첫 클릭이 버려지는지도 이래야 드러난다). 좌표는 화면 좌표.
+Presenter.carry={ TestMouse.at=NSPoint(x:$0.x,y:NSScreen.screens[0].frame.maxY-$0.y) }          // 앱이 옮기는 것도 가짜 마우스다
 func send(_ w: NSWindow,_ t: NSEvent.EventType,_ p: NSPoint) { TestMouse.at=p; NSApp.sendEvent(NSEvent.mouseEvent(with:t,location:NSPoint(x:p.x-w.frame.minX,y:p.y-w.frame.minY),modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:w.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!) }
 func pull(_ w: NSWindow,_ a: NSPoint,_ b: NSPoint) { send(w,.leftMouseDown,a); for i in 1...6 { let t=CGFloat(i)/6; send(w,.leftMouseDragged,NSPoint(x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t)) }; send(w,.leftMouseUp,b); live(0.05) }
 func covers()->[SnipOverlay] { [host.snip].compactMap{$0}+host.snipMore }

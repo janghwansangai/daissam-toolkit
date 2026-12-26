@@ -15,6 +15,7 @@ func picture(_ w: CGFloat,_ h: CGFloat)->NSImage {
     NSGraphicsContext.restoreGraphicsState(); let im=NSImage(size:NSSize(width:w,height:h)); im.addRepresentation(rep); return im
 }
 let host=Presenter()
+Presenter.carry={ _ in }                // 확대한 채 펜을 내려놓으면 앱이 마우스를 옮긴다. 시험이 사용자의 마우스를 옮기면 안 된다
 host.status=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
 let screen=NSScreen.main!, mid=NSPoint(x:screen.frame.midX,y:screen.frame.midY)
 func snap(_ view: NSView,_ name: String){ let rep=view.bitmapImageRepForCachingDisplay(in:view.bounds)!; view.cacheDisplay(in:view.bounds,to:rep); try? rep.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:shots+"/"+name+".png")) }

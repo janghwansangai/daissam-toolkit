@@ -3,6 +3,7 @@ setvbuf(stdout,nil,_IOLBF,0); var bad=0
 func check(_ name: String,_ ok: Bool,_ more: String="") { print((ok ? "PASS " : "FAIL ")+name+(ok || more.isEmpty ? "" : "  "+more)); if !ok { bad+=1 } }
 let app=NSApplication.shared; app.setActivationPolicy(.accessory)
 for key in ["boardFixed","boardSpot","boardEdge"] { UserDefaults.standard.removeObject(forKey:key) }
+Presenter.carry={ _ in }                // 사용자의 마우스를 옮기지 않는다
 let host=Presenter(), shots=CommandLine.arguments.count>1 ? CommandLine.arguments[1] : ""
 // 1. 자리: 어떤 화면 크기 · 네 끝 · 판서 켬/끔 · 모니터 수에서도 단추가 겹치지 않고 칸과 화면 안에 있다
 var tried=0, dump:[String]=[]

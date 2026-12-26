@@ -126,12 +126,27 @@ check("Esc: 글쇠 상태를 읽지 못해도 꾹 누른 Esc 가 새지 않는�
 flip();board=host.board!;pump(0.1);strike(board,53,up:false);let hidden=board.alphaValue==0 && host.board===board;pump(BoardWindow.quietEnough+0.25);check("Esc: 뗐다는 신호가 오지 않아도 곧 끝난다",hidden && host.board==nil && !order().contains(board.windowNumber));BoardWindow.escHeld=reallyHeld
 flip();check("글쇠: 단축키로 켠다",host.board != nil && host.board!.writing && host.board!.marks.isEmpty);board=host.board!;pump(0.1);key(board,6);check("글쇠: Esc 로 끝낸 것도 되살아난다",board.marks.count==all,"\(board.marks.count) \(all)")
 // 짧은 글쇠(사용자 요청, 2026-12-26): 판서를 켜 둔 동안에만 ⌥A 를 갖는다. 오갈 때는 다시 걸지 않는다. 운영체제가 보내는 신호를 그대로 넣는다
-func swap() { var made: EventRef?, id=EventHotKeyID(signature:OSType(0x42534846),id:7);CreateEvent(nil,OSType(kEventClassKeyboard),UInt32(kEventHotKeyPressed),0,0,&made);SetEventParameter(made,EventParamName(kEventParamDirectObject),EventParamType(typeEventHotKeyID),MemoryLayout<EventHotKeyID>.size,&id);SendEventToEventTarget(made,GetApplicationEventTarget());pump(0.05);host.board?.ignoresMouseEvents=true }
+func swap(_ which: UInt32=7) { var made: EventRef?, id=EventHotKeyID(signature:OSType(0x42534846),id:which);CreateEvent(nil,OSType(kEventClassKeyboard),UInt32(kEventHotKeyPressed),0,0,&made);SetEventParameter(made,EventParamName(kEventParamDirectObject),EventParamType(typeEventHotKeyID),MemoryLayout<EventHotKeyID>.size,&id);SendEventToEventTarget(made,GetApplicationEventTarget());pump(0.05);host.board?.ignoresMouseEvents=true }
 do { let ref=host.swapRef;check("짧은 글쇠: 켜 둔 동안 ⌥A 를 갖고 상태로 알린다",ref != nil && host.swapKey?.text=="alt+A" && state()["boardSwap"] as? String=="alt+A" && state()["boardKey"] as? String=="ctrl+alt+W")
     if !host.hotKeyHandler { host.installHotKeys() }
     swap();let rest = !board.writing && host.board===board;swap();check("짧은 글쇠: 누를 때마다 쓰기와 마우스를 오간다",rest && board.writing && host.swapRef==ref)
     host.closeBoard();check("짧은 글쇠: 끝내면 곧바로 돌려준다",host.swapRef==nil && host.boardKey=="⌃⌥W" && state()["boardSwap"] as? String=="");host.openBoard();board=host.board!;pump(0.1);while board.marks.count<all && !board.past.isEmpty { key(board,6) }
     check("짧은 글쇠: 다시 켜면 다시 갖는다",host.swapRef != nil && board.marks.count==all,"\(board.marks.count) \(all)") }
+// 모두 지우고 새로 쓰기 ⌥D(사용자 요청, 2026-12-26)
+do { let ref=host.freshRef;check("새로 쓰기: 켜 둔 동안 ⌥D 를 갖고 상태로 알린다",ref != nil && host.freshKey?.text=="alt+D" && host.freshLabel=="⌥D" && state()["boardFresh"] as? String=="alt+D")
+    let kept=board.marks.count, steps=board.past.count
+    swap(9);check("새로 쓰기: 쓰는 중에 누르면 모두 지우고 그대로 쓴다",kept>0 && board.marks.isEmpty && board.writing && board.isKeyWindow && board.past.count==steps+1,"\(kept) \(board.marks.count)")
+    swap(9);check("새로 쓰기: 지울 것이 없으면 되돌리기 걸음을 늘리지 않는다",board.writing && board.past.count==steps+1);key(board,6);check("새로 쓰기: ↶ 로 되살아난다",board.marks.count==kept)
+    swap();let rest = !board.writing;swap(9);check("새로 쓰기: 마우스를 쓰는 중에 누르면 지우고 쓰기로 돌아온다",rest && board.writing && board.marks.isEmpty && board.canBecomeKey && host.board===board && host.freshRef==ref);key(board,6);check("새로 쓰기: 그래도 되살아난다",board.marks.count==kept)
+    key(board,35);board.canvas!.mouseDown(with:ev(board,.leftMouseDown,at(board,300,200)));board.canvas!.mouseDragged(with:ev(board,.leftMouseDragged,at(board,340,220)));swap(9);let live=board.live != nil && board.marks.count==kept
+    board.canvas!.mouseUp(with:ev(board,.leftMouseUp,at(board,360,230)));check("새로 쓰기: 긋는 중에는 듣지 않는다",live && board.marks.count==kept+1);key(board,6)
+    let really=BoardWindow.escHeld;BoardWindow.escHeld={ true };strike(board,53,up:false);swap(9);check("새로 쓰기: 끝내는 Esc 를 누르고 있는 동안에는 듣지 않는다",board.marks.count==kept && host.board===board);strike(board,53,down:false);BoardWindow.escHeld=really;pump(0.1)
+    check("새로 쓰기: 끝내면 곧바로 돌려주고, 꺼져 있으면 아무 일도 없다",host.board==nil && host.freshRef==nil && host.freshLabel.isEmpty && state()["boardFresh"] as? String=="" && { swap(9);return host.board==nil }())
+    host.openBoard();board=host.board!;board.ignoresMouseEvents=true;pump(0.1);while board.marks.count<all && !board.past.isEmpty { key(board,6) }
+    let write=BoxKit.hint(.clear,fixed:false,writing:true,ground:.clear,key:"",fresh:"⌥D"), idle=BoxKit.hint(.wipe,fixed:false,writing:false,ground:.clear,key:"",fresh:"⌥D"), leave=BoxKit.hint(.wipe,fixed:false,writing:true,ground:.clear,key:"",fresh:"⌥D")
+    check("새로 쓰기: 이름표가 글쇠를 알려 준다",write.hasPrefix("모두 지우고 새로 쓰기 (⌥D)") && idle.hasPrefix("모두 지우고 새로 쓰기 (⌥D)") && leave.hasSuffix("⌥D") && !BoxKit.hint(.clear,fixed:false,writing:true,ground:.clear,key:"").contains("("),write+" / "+idle+" / "+leave)
+    board.rest();board.kit!.setOpen(false);board.kit!.entered(pencil:true);check("새로 쓰기: 쉬는 연필의 이름표에도 있다",board.kit!.tip?.isVisible==true && (board.kit!.tip?.contentView as? NoticeView).map{ "\($0.text)" }?.contains("지우고 새로 쓰기 (⌥D)")==true);board.write();board.ignoresMouseEvents=true
+    check("새로 쓰기: 쓴 것은 그대로",board.marks.count==all,"\(board.marks.count) \(all)") }
 // 상자는 글쇠로 바꾼 것도 곧바로 보여 준다(사용자 요청, 2026-12-26). 그림을 새로 그려 보면 늘 맞으므로, 화면에 실제로 올라간 창에서 색을 읽는다
 typealias Glance=@convention(c) (CGRect,UInt32,UInt32,UInt32)->Unmanaged<CGImage>?
 let glance=dlsym(UnsafeMutableRawPointer(bitPattern:-2),"CGWindowListCreateImage").map{ unsafeBitCast($0,to:Glance.self) }
@@ -217,10 +232,29 @@ if locked || !CGPreflightScreenCaptureAccess() { print("INFO 화면이 잠겨 �
     func follows()->Bool { host.updatePointer(); let m=NSEvent.mouseLocation, k=level(), c=board.sight.corner; return abs(c.x-Loupe.corner(m.x-board.stage.minX,k))<1.5 && abs(c.y-Loupe.corner(m.y-board.stage.minY,k))<1.5 }
     func struck()->[Int] { [(0.3,0.3),(0.5,0.6),(0.8,0.2)].map{ NSWindow.windowNumber(at:NSPoint(x:board.stage.minX+board.stage.width*$0.0,y:board.stage.minY+board.stage.height*$0.1),belowWindowWithWindowNumber:0) } }      // 거기서 누르면 받을 창
     let trusted=AXIsProcessTrusted(), both:CGEventFlags=[.maskControl,.maskAlternate], centre=NSPoint(x:board.stage.midX,y:board.stage.midY)
+    var carried:[CGPoint]=[], top=NSScreen.screens[0].frame.maxY; Presenter.carry={ carried.append($0); TestMouse.put=NSPoint(x:$0.x,y:top-$0.y) }
+    func steady(_ was: NSPoint)->Bool { abs(board.sight.corner.x-was.x)<1.5 && abs(board.sight.corner.y-was.y)<1.5 }
+    TestMouse.put=NSPoint(x:board.stage.minX+500,y:board.stage.minY+300)
     press(board,.larger);press(board,.larger);reach(2);click(board,300,300);check("쉬는 확대: 쓰는 동안에는 붙들려 있다",host.held != nil && host.wheelTap==nil)
     board.ignoresMouseEvents=false;pump(0.1);let caught=struck();board.rest();pump(0.1);let through=struck()
     check("쉬는 확대: 마우스를 써도 확대가 남는다",host.active && host.quiet && host.scale==2 && level()==2 && !board.writing && host.window?.isVisible==true,"\(level()) \(host.active)")
     check("쉬는 확대: 붙들었던 화면을 놓고 마우스를 따라간다",host.held==nil && follows(),"\(board.sight)")
+    // 쓰기 ↔ 마우스를 오가도 보던 자리가 그대로다(사용자 요청, 2026-12-26)
+    let lefty=NSPoint(x:board.stage.minX+board.stage.width*0.12,y:board.stage.minY+board.stage.height*0.7), far=NSPoint(x:board.stage.midX+90,y:board.stage.midY-60)
+    TestMouse.put=lefty;host.updatePointer();host.boardSwitch();board.ignoresMouseEvents=true;let look=board.sight.corner
+    check("자리 유지: 글쇠로 다시 쓰면 그 자리에서 붙든다",board.writing && host.held==lefty && abs(look.x-Loupe.corner(lefty.x-board.stage.minX,2))<1.5);TestMouse.put=far;pump(0.1);check("자리 유지: 쓰는 동안 마우스가 멀리 가도 그대로",steady(look),"\(look) \(board.sight.corner)")
+    carried=[];host.boardSwitch();let at0=board.sight.corner;host.updatePointer();let at1=board.sight.corner;pump(0.35)
+    check("자리 유지: 마우스로 바꾸는 순간부터 끝까지 화면이 움직이지 않는다",!board.writing && [at0,at1].allSatisfy{ abs($0.x-look.x)<1.5 && abs($0.y-look.y)<1.5 } && steady(look),"\(look) → \(at0) \(at1) \(board.sight.corner)")
+    check("자리 유지: 마우스를 보던 자리로 한 번 옮기고, 보이는 곳이 곧 눌리는 곳이다",carried.count==1 && TestMouse.put==lefty && host.held==nil && host.leftAt==nil && follows(),"\(carried) \(host.held as Any)")
+    TestMouse.put=NSPoint(x:lefty.x+300,y:lefty.y-200);host.updatePointer();check("자리 유지: 그 뒤로는 마우스를 따라간다",!steady(look) && follows())
+    let back=board.sight.corner;swap(9);check("자리 유지: 지우고 새로 쓰기(⌥D)도 보던 자리 그대로",board.writing && board.marks.isEmpty && steady(back) && host.held != nil);key(board,6)
+    // 옮긴 마우스가 늦게 읽혀도 그 사이 화면이 튀지 않는다
+    TestMouse.put=far;pump(0.05);var late: NSPoint?;Presenter.carry={ late=NSPoint(x:$0.x,y:top-$0.y) };host.boardSwitch();pump(0.08);let waiting=steady(back) && host.held != nil;TestMouse.put=late;pump(0.1);check("자리 유지: 옮긴 마우스가 늦게 읽혀도 튀지 않는다",late != nil && waiting && steady(back) && host.held==nil && follows())
+    // 끝내 옮기지 못하면(운영체제가 거절) 붙들지 않고 마우스를 따라간다. 보이는 곳과 눌리는 곳이 어긋나면 안 된다
+    host.boardSwitch();board.ignoresMouseEvents=true;TestMouse.put=far;pump(0.05);Presenter.carry={ _ in };host.boardSwitch();pump(0.4);check("자리 유지: 옮기지 못하면 마우스를 따라간다",!board.writing && host.held==nil && follows())
+    // 다른 모니터에 가 있는 마우스는 데려오지 않는다. 보던 곳은 돌아올 때까지 그대로다
+    Presenter.carry={ carried.append($0); TestMouse.put=NSPoint(x:$0.x,y:top-$0.y) };host.boardSwitch();board.ignoresMouseEvents=true;let stay=board.sight.corner;carried=[];TestMouse.put=NSPoint(x:board.stage.maxX+400,y:board.stage.midY);pump(0.05);board.rest();pump(0.3)
+    check("자리 유지: 다른 모니터의 마우스는 데려오지 않고 화면만 그대로 둔다",carried.isEmpty && steady(stay) && !board.writing);TestMouse.put=lefty;pump(0.05);check("자리 유지: 돌아오면 마우스를 따라간다",host.held==nil && follows());board.kit!.orderFrontRegardless()
     check("쉬는 확대: 누르면 쓰던 프로그램이 받는다",caught.contains(board.windowNumber) && caught.allSatisfy{ $0==board.windowNumber || $0==pin.windowNumber } && !through.contains(board.windowNumber) && !through.contains(host.window?.windowNumber ?? -1),"\(caught) → \(through)")
     press(board,.larger);check("쉬는 확대: 단추로 더 키워도 쓰기로 돌아가지 않는다",level()==2.5 && !board.writing && follows());press(board,.smaller);check("쉬는 확대: 줄이기도 된다",level()==2 && !board.writing)
     check("쉬는 확대: 휠 감시는 권한이 있을 때만",(host.wheelTap != nil)==trusted,"권한 \(trusted)")
@@ -250,6 +284,10 @@ if locked || !CGPreflightScreenCaptureAccess() { print("INFO 화면이 잠겨 �
     host.boardZoom(2,aim:true);board.rest();pump(0.01);host.closeBoard();pump(0.6);check("쉬는 확대: 켜는 중에 내려놓고 끝내도 창이 남지 않는다",host.window==nil && host.ring==nil && !host.active && !host.starting && host.wheelTap==nil);board=open();key(board,6)
     press(board,.larger);board.rest();board.write();board.ignoresMouseEvents=true;press(board,.larger);check("켜는 사이에 내려놓았다 다시 쓰고 더 키워도 된다",reach(2),"\(level()) \(host.scale)")
     host.closeBoard();check("끝내면 확대도 끝난다",!host.active && host.scale==1);pump(0.2);board=open();key(board,6)
+    // 발표를 켠 채 확대해 쓰다가 끝내면 확대는 남는다. 그때도 보던 자리다
+    press(board,.larger);reach(1.5);host.quiet=false;host.view?.plain=false;TestMouse.put=NSPoint(x:board.stage.minX+200,y:board.stage.minY+600);host.updatePointer();host.grip(at:TestMouse.at);let sees=host.view!.pointer;TestMouse.put=NSPoint(x:board.stage.midX,y:board.stage.midY);host.updatePointer();carried=[]
+    host.closeBoard();host.updatePointer();let after=host.view!.pointer;pump(0.3);check("자리 유지: 발표 중에 판서를 끝내도 보던 자리",host.active && host.scale==1.5 && carried.count==1 && [after,host.view!.pointer].allSatisfy{ hypot($0.x-sees.x,$0.y-sees.y)<1.5 },"\(sees) \(after) \(host.view!.pointer)")
+    host.stopAction();TestMouse.put=nil;Presenter.carry={ _ in };pump(0.2);board=open();key(board,6)
 }
 board.marks=mine;board.past=trail;board.future=[]
 

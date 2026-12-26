@@ -515,7 +515,7 @@ event('copy-note','click',async()=>{
 const THIS_OS=/Mac/i.test(navigator.userAgent)?'mac':'win';
 const OS_NAME={mac:'맥',win:'윈도우'};
 let hotkeys={mac:{...HOT_DEFAULTS},win:{...HOT_DEFAULTS}};
-let hotOS=THIS_OS,hotArmed=null,boardKey='',boardSwap='';
+let hotOS=THIS_OS,hotArmed=null,boardKey='',boardSwap='',boardFresh='';
 const OS_RULES={
   mac:'맥이 먼저 가져가는 조합은 고를 수 없게 막아 두었습니다 — Command(⌘) 조합 전체, Option+Shift(특수문자 입력), F1~F12(밝기·미션 컨트롤·VoiceOver), 수정 키 하나만 쓰는 조합. ⌃⌥(Control+Option) 조합이 가장 안전합니다.',
   win:'윈도우가 먼저 가져가는 조합은 고를 수 없게 막아 두었습니다 — Windows(⊞) 키 조합 전체, Alt+Shift(키보드 배열 바꾸기), Alt+Tab·Alt+F4·Ctrl+Alt+Del·Ctrl+Shift+Esc, F1~F12, 수정 키 하나만 쓰는 조합. Ctrl+Shift 조합은 고를 수는 있지만 Chrome과 겹치므로 Ctrl+Alt 조합을 권합니다.'
@@ -539,6 +539,9 @@ function showHotkeys(){
   $('key-board').textContent=hotShow(hotOS===THIS_OS&&boardKey||'ctrl+alt+W',hotOS);
   // 켜 둔 동안에만 듣는 짧은 글쇠(v0.48.1). 이것을 모르는 옛 앱이면 앱이 아는 긴 것을 보여 준다.
   $('key-swap').textContent=hotShow(hotOS===THIS_OS&&boardSwap||'alt+A',hotOS);
+  // 모두 지우고 새로 쓰기(v0.50.0). 이것을 모르는 옛 앱(null)이면 듣지 않는 글쇠를 알려 주지 않는다.
+  $('fresh-say').hidden=hotOS===THIS_OS&&boardFresh===null;
+  $('key-fresh').textContent=hotShow(hotOS===THIS_OS&&boardFresh||'alt+D',hotOS);
   $('key-wheel').textContent=(hotOS==='mac'?'⌃⌥':'Ctrl+Alt')+' 휠';
   $('key-wheel-ring').textContent=(hotOS==='mac'?'⌃⌥⇧':'Ctrl+Alt+Shift')+' 휠';
   $('presenter-entry').textContent=hotOS==='mac'?'메뉴 막대에서도':'트레이에서도';
@@ -684,6 +687,8 @@ function applyPresenterState(data){
   if(typeof data.boardKey==='string'&&data.boardKey!==boardKey){boardKey=data.boardKey;showHotkeys();}
   const swap=typeof data.boardSwap==='string'?data.boardSwap:typeof data.boardKey==='string'?data.boardKey:boardSwap;
   if(swap!==boardSwap){boardSwap=swap;showHotkeys();}
+  const fresh=typeof data.boardFresh==='string'?data.boardFresh:typeof data.boardKey==='string'?null:boardFresh;
+  if(fresh!==boardFresh){boardFresh=fresh;showHotkeys();}
   if(typeof data.pins==='number')pinCount=data.pins;
   if(typeof data.through==='number')throughCount=data.through;
   if(wish){
@@ -743,7 +748,7 @@ event('present-focus','click',async()=>{
 // 화면에 판서하기. 켜고 끄는 것은 앱이 정하고(도구 상자에서도 끝낼 수 있다) 여기서는 앱이 알려 준 대로만 보여 준다.
 event('present-board','click',async()=>{
   applyPresenterState(await present('board'));
-  notice(boardOn?'화면에 바로 쓰세요. 화면을 넘기거나 프로그램을 바꿀 때는 오른쪽 상자의 ‘마우스’, 다시 쓸 때는 화면 끝의 연필을 누르세요. '+$('key-swap').textContent+' 로 오가고, 끝낼 때는 Esc 입니다.':'판서를 끝냈습니다. 다시 켜서 ↶ 를 누르면 되살아납니다.');
+  notice(boardOn?'화면에 바로 쓰세요. 화면을 넘기거나 프로그램을 바꿀 때는 오른쪽 상자의 ‘마우스’, 다시 쓸 때는 화면 끝의 연필을 누르세요. '+$('key-swap').textContent+' 로 오가고'+(boardFresh===null?'':', '+$('key-fresh').textContent+' 로 모두 지우고 새로 쓰고')+', 끝낼 때는 Esc 입니다.':'판서를 끝냈습니다. 다시 켜서 ↶ 를 누르면 되살아납니다.');
   settleLater();
 });
 // 화면 조각 핀. 발표 중이 아니어도 앱만 떠 있으면 쓸 수 있어 상태를 보고 막지 않는다.

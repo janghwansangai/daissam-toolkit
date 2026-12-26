@@ -6,6 +6,7 @@ func cpu()->Double { var u=rusage(); getrusage(RUSAGE_SELF,&u); return Double(u.
 func tick()->Double { CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())) }
 guard CGPreflightScreenCaptureAccess() else { print("SKIP 화면 기록 권한이 없다"); exit(0) }
 var marks:[String]=[]
+Presenter.carry={ TestMouse.at=NSPoint(x:$0.x,y:NSScreen.screens[0].frame.maxY-$0.y) }          // 앱이 옮기는 것도 가짜 마우스다
 TestMouse.at=NSPoint(x:full.midX,y:full.midY)
 let inset=full.insetBy(dx:1,dy:1)
 func path(_ kind: String,_ t: Double)->NSPoint {

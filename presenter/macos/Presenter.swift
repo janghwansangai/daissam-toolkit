@@ -60,6 +60,8 @@ enum Keys {
     // 판서를 켜 둔 동안에만 듣는 짧은 글쇠(사용자 요청, 2026-12-26). 앞의 것부터 등록해 보고 되는 하나만 쓴다.
     // macOS 15 의 일부 판은 ⌥ 만 쓰는 단축키를 받지 않는다(-9868). 그때는 ⌃A 로 비킨다.
     static let swap=["alt+A","ctrl+A"]
+    // 같은 때만 듣는 ‘모두 지우고 새로 쓰기’(사용자 요청, 2026-12-26). A 에 바로 붙은 S 는 빗눌리면 쓴 것이 지워지므로 한 칸 건너 D 다.
+    static let fresh=["alt+D","ctrl+E"]
     static let fallback=["board":"ctrl+alt+W","present":"ctrl+alt+P","focus":"ctrl+alt+F","snip":"ctrl+alt+S",
                          "clip":"ctrl+alt+V","clear":"ctrl+alt+D","unlock":"ctrl+alt+T"]
     // 글자와 숫자만 받는다. F1~F12 는 밝기·미션 컨트롤·VoiceOver 가 이미 쓰고 있다.
@@ -604,6 +606,7 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
     var combos: [String:Combo] = Keys.read("")
     var hotKeyHandler=false
     var swapRef: EventHotKeyRef?, swapKey: Combo?      // 판서를 켜 둔 동안의 짧은 글쇠. 꺼져 있으면 둘 다 비어 있다
+    var freshRef: EventHotKeyRef?, freshKey: Combo?    // 같은 때의 ‘모두 지우고 새로 쓰기’
     var notice: NSPanel?
     var badge: BadgePanel?
     var camera: CameraPanel?
@@ -624,6 +627,8 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
     var boardLeft:[BoardStay]=[]
     // 확대한 채 판서하는 동안 화면을 붙들어 두는 자리
     var held: NSPoint?
+    // 펜을 내려놓으며 마우스를 붙든 자리로 옮긴 직후(settleMouse). 옮기기 전의 자리와 옮긴 때
+    var leftAt: NSPoint?, easedAt: CFAbsoluteTime=0
     var snip: SnipOverlay?
     // 화면을 찍는 동안(덮개가 뜨기 전). 이때 단축키를 한 번 더 누르면 덮개가 두 벌 떠서 하나가 화면에 남는다.
     var snipping=false
@@ -712,7 +717,7 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
     @objc func help(){
         let a=NSAlert();let build=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?"
         a.messageText="다있쌤 · 발표 도우미 v"+build+"   만든이 다있쌤 로디"
-        a.informativeText="메뉴 막대 오른쪽의 돋보기 아이콘을 누르고 ‘발표 시작’을 고르세요.\n\(combos["present"]?.label ?? "⌃⌥P"): 발표 시작 · 종료(앱이 켜져 있으면 늘 듣습니다)\n\nControl + Option + 마우스 휠: 1~4배 실시간 확대\nControl + Option + Shift + 휠: 집중 모드 원 크기\nEsc: 확대와 집중 모드를 한 번에 해제\n집중 모드(\(combos["focus"]?.label ?? "⌃⌥F")): 메뉴에서도 켜고 끕니다. 포인터 둘레만 선명하고 바깥은 흐려집니다.\n발표 종료: 큰 포인터와 화면 기록 종료\n\n[화면 조각 핀]\n메뉴 ‘화면 조각 핀’ 또는 단축키로 씁니다.\n\(keyLines())\n핀 위에서 휠 크기, Command + 휠 투명도, 오른쪽 클릭 메뉴, Esc 닫기.\n✎ 그리기(d): 펜 p · 선 l · 화살표 a · 원 o · 사각형 r · 모자이크 m · 글자 t · 클릭 표시 c · 지우개 e · 고르기 v · 되돌리기 z\n핀은 확대·집중 모드에 잡히지 않고 늘 또렷하게 위에 남습니다. 포인터 원은 핀 위에도 보입니다.\n\n[화면에 판서하기]\n화면에 바로 씁니다. 도구 상자는 오른쪽 끝의 노란 연필에 마우스를 올리면 나오고, 압정을 누르면 고정됩니다.\n펜 p · 형광펜 h · 밑줄 u · 별표 s · 사라지는 펜 f · 바탕 b · 색 1~6 · 번호 클릭 n · 다시 하기 y, 나머지는 핀과 같습니다.\n화면을 넘기거나 프로그램을 바꿀 때는 상자 맨 위의 ‘마우스’(스페이스바) 또는 ‘지우고 마우스’를 누르고, 다시 쓸 때는 화면 끝의 연필을 누릅니다. 켜 둔 동안에는 \(Keys.parse(Keys.swap[0])!.label) 를 누를 때마다 쓰기와 마우스를 오갑니다. 켜기는 \(combos["board"]?.label ?? "⌃⌥W") 이고, 쓰는 중의 Esc 는 판서를 끝냅니다.\n확대하며 쓰기: 상자의 − 1.0× + 또는 Control + Option + 휠. 발표를 켜지 않아도 됩니다. 쓰기 시작하면 화면이 그 자리에 멈춥니다.\n\n아이콘이 보이지 않으면 메뉴 막대가 가득 찬 것입니다. Command 키를 누른 채 메뉴 막대 아이콘을 끌어 자리를 옮기거나 다른 앱 아이콘을 줄여 주세요.\n\n모니터가 여러 대면 마우스가 있는 화면에서 시작하고, 마우스를 다른 화면으로 옮기면 그쪽으로 따라갑니다(화면마다 따로 잡아야 해서 잠깐 끊깁니다). 화면 기록과 손쉬운 사용 권한이 필요합니다. 권한은 시스템 설정에서 직접 허용해 주세요. 화면은 저장하거나 전송하지 않습니다."
+        a.informativeText="메뉴 막대 오른쪽의 돋보기 아이콘을 누르고 ‘발표 시작’을 고르세요.\n\(combos["present"]?.label ?? "⌃⌥P"): 발표 시작 · 종료(앱이 켜져 있으면 늘 듣습니다)\n\nControl + Option + 마우스 휠: 1~4배 실시간 확대\nControl + Option + Shift + 휠: 집중 모드 원 크기\nEsc: 확대와 집중 모드를 한 번에 해제\n집중 모드(\(combos["focus"]?.label ?? "⌃⌥F")): 메뉴에서도 켜고 끕니다. 포인터 둘레만 선명하고 바깥은 흐려집니다.\n발표 종료: 큰 포인터와 화면 기록 종료\n\n[화면 조각 핀]\n메뉴 ‘화면 조각 핀’ 또는 단축키로 씁니다.\n\(keyLines())\n핀 위에서 휠 크기, Command + 휠 투명도, 오른쪽 클릭 메뉴, Esc 닫기.\n✎ 그리기(d): 펜 p · 선 l · 화살표 a · 원 o · 사각형 r · 모자이크 m · 글자 t · 클릭 표시 c · 지우개 e · 고르기 v · 되돌리기 z\n핀은 확대·집중 모드에 잡히지 않고 늘 또렷하게 위에 남습니다. 포인터 원은 핀 위에도 보입니다.\n\n[화면에 판서하기]\n화면에 바로 씁니다. 도구 상자는 오른쪽 끝의 노란 연필에 마우스를 올리면 나오고, 압정을 누르면 고정됩니다.\n펜 p · 형광펜 h · 밑줄 u · 별표 s · 사라지는 펜 f · 바탕 b · 색 1~6 · 번호 클릭 n · 다시 하기 y, 나머지는 핀과 같습니다.\n화면을 넘기거나 프로그램을 바꿀 때는 상자 맨 위의 ‘마우스’(스페이스바) 또는 ‘지우고 마우스’를 누르고, 다시 쓸 때는 화면 끝의 연필을 누릅니다. 켜 둔 동안에는 \(Keys.parse(Keys.swap[0])!.label) 를 누를 때마다 쓰기와 마우스를 오가고, \(Keys.parse(Keys.fresh[0])!.label) 는 모두 지우고 새로 씁니다. 켜기는 \(combos["board"]?.label ?? "⌃⌥W") 이고, 쓰는 중의 Esc 는 판서를 끝냅니다.\n확대하며 쓰기: 상자의 − 1.0× + 또는 Control + Option + 휠. 발표를 켜지 않아도 됩니다. 쓰기 시작하면 화면이 그 자리에 멈추고, 마우스로 바꿔도 보던 곳이 그대로 있습니다.\n\n아이콘이 보이지 않으면 메뉴 막대가 가득 찬 것입니다. Command 키를 누른 채 메뉴 막대 아이콘을 끌어 자리를 옮기거나 다른 앱 아이콘을 줄여 주세요.\n\n모니터가 여러 대면 마우스가 있는 화면에서 시작하고, 마우스를 다른 화면으로 옮기면 그쪽으로 따라갑니다(화면마다 따로 잡아야 해서 잠깐 끊깁니다). 화면 기록과 손쉬운 사용 권한이 필요합니다. 권한은 시스템 설정에서 직접 허용해 주세요. 화면은 저장하거나 전송하지 않습니다."
         a.addButton(withTitle:"확인");a.runModal()
     }
     @objc func startAction(){
@@ -874,8 +879,14 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
         // 조각을 내는 동안에는 오버레이를 숨겨 둔다. 여기서 막지 않으면 다음 틱에 도로 올라온다.
         guard active,snip==nil,!snipping,let screen=screen,let view=view else{return}
         var point=NSEvent.mouseLocation
-        // 확대한 채 쓰기 시작하면(grip) 화면을 붙들어 둔다. 펜을 따라 화면이 흐르면 글씨를 쓸 수 없다.
-        if !(board?.writing == true && scale>1 && board?.stage==screen.frame) { held=nil }
+        // 방금 마우스를 붙든 자리로 옮겼으면(settleMouse) 그것이 읽힐 때까지 붙들어 둔다. 먼저 놓으면 한 장면 동안 화면이 튄다.
+        if let old=leftAt, point==old, CFAbsoluteTimeGetCurrent()-easedAt<0.2, let to=held { point=to }
+        else {
+            leftAt=nil
+            // 확대한 채 쓰기 시작하면(grip) 화면을 붙들어 둔다. 펜을 따라 화면이 흐르면 글씨를 쓸 수 없다.
+            // 펜을 내려놓은 뒤에도 마우스가 다른 모니터에 있는 동안은 보던 곳을 그대로 둔다.
+            if scale<=1 || board?.stage != screen.frame || (board?.writing != true && Presenter.on(screen.frame,point)) { held=nil }
+        }
         if quiet {
             syncOut()
             // 원래 크기로 돌아온 채 잠시 지나면 화면 읽기를 끈다.
@@ -1058,7 +1069,7 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
         syncWheelTap(); syncOut(); box?.face.needsDisplay=true
         guard let file=Presenter.stateFile else {return}
         try? FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
-        let payload:[String:Any]=["presenting":active && !quiet,"focus":focus,"pins":pins.count,"hotkeys":hotKeys.count,"through":pins.filter{$0.through}.count,"keys":Keys.text(combos),"boardKey":combos["board"]?.text ?? "","boardSwap":swapKey?.text ?? "","board":board?.writing == true,"suite":box != nil,"badge":badge != nil,"camera":camera != nil,
+        let payload:[String:Any]=["presenting":active && !quiet,"focus":focus,"pins":pins.count,"hotkeys":hotKeys.count,"through":pins.filter{$0.through}.count,"keys":Keys.text(combos),"boardKey":combos["board"]?.text ?? "","boardSwap":swapKey?.text ?? "","boardFresh":freshKey?.text ?? "","board":board?.writing == true,"suite":box != nil,"badge":badge != nil,"camera":camera != nil,
                                   "snipTicket":lastSnip.ticket,"snipFile":lastSnip.file]
         try? JSONSerialization.data(withJSONObject:payload).write(to:file)
     }
@@ -1369,14 +1380,18 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
     // 짧은 글쇠는 판서를 켤 때 얻고 끝낼 때 곧바로 돌려준다. 늘 쥐고 있으면 다른 프로그램의 같은 글쇠를 빼앗는다.
     // 쓰기와 마우스를 오갈 때는 건드리지 않는다. 누르고 있는 사이에 놓으면 되풀이 신호가 뒤의 앱에 글자로 들어간다.
     func syncSwap() {
-        guard (board != nil) != (swapRef != nil) else { return }
-        if let ref=swapRef { UnregisterEventHotKey(ref); swapRef=nil; swapKey=nil; return }
-        for combo in Keys.swap.compactMap(Keys.parse) {
-            var ref: EventHotKeyRef?
-            if RegisterEventHotKey(combo.code,combo.mods,EventHotKeyID(signature:OSType(0x42534846),id:7),GetApplicationEventTarget(),0,&ref)==noErr, let ref=ref {
-                swapRef=ref; swapKey=combo; return
+        let wanted=board != nil
+        func take(_ ref: inout EventHotKeyRef?,_ key: inout Combo?,_ list: [String],_ id: UInt32) {
+            guard wanted != (ref != nil) else { return }
+            if let old=ref { UnregisterEventHotKey(old); ref=nil; key=nil; return }
+            for combo in list.compactMap(Keys.parse) {
+                var made: EventHotKeyRef?
+                if RegisterEventHotKey(combo.code,combo.mods,EventHotKeyID(signature:OSType(0x42534846),id:id),GetApplicationEventTarget(),0,&made)==noErr, let made=made {
+                    ref=made; key=combo; return
+                }
             }
         }
+        take(&swapRef,&swapKey,Keys.swap,7); take(&freshRef,&freshKey,Keys.fresh,9)
     }
     // 펜을 내려놓은 채 확대해 둔 동안의 Esc(사용자 요청, 2026-12-26). 판서 창에는 글쇠가 오지 않으므로 이때만 Esc 를 빌려 원래 크기로 돌린다.
     // 발표 중의 Esc 와 같은 차례다(확대부터). 원래 크기면 빌리지 않는다 — 글 입력 · 슬라이드 쇼의 Esc 는 쓰던 프로그램의 것이다.
@@ -1417,6 +1432,7 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
         case 5: if active && !quiet { stopAction() } else { startAction() }
         case 6,7: boardSwitch()
         case 8: outAt=CFAbsoluteTimeGetCurrent(); if board?.writing == false { boardZoom(1) }
+        case 9: boardFresh()
         default: break
         }
     }
@@ -1431,10 +1447,22 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
     }
     // 단축키(⌃⌥W, 켜 둔 동안에는 ⌥A 도). 켜고 나면 쓰기와 마우스를 오간다. 끝내는 것은 Esc 와 상자의 ✕, 그리고 도크 · 메뉴의 ✎.
     func boardSwitch(){
-        guard let now=board, now.writing else { boardAction(); return }
+        guard let now=board, now.writing else {
+            let old=board; boardAction()
+            // 글쇠로 돌아오면 보던 화면을 그대로 붙든다(사용자 요청, 2026-12-26). 연필을 눌러 돌아오면 마우스가 화면 끝에 있으므로 쓰기 시작할 때까지 따라간다.
+            if let old=old, board===old { grip(at:NSEvent.mouseLocation) }
+            return
+        }
         if snip==nil, !snipping, !now.busy { now.rest() }
     }
+    // 단축키(켜 둔 동안 ⌥D): 모두 지우고 새로 쓴다. 마우스를 쓰는 중이었으면 ⌥A 와 같은 길로 쓰기로 돌아온 뒤 지운다. ↶ 로 살아난다.
+    func boardFresh(){
+        guard let now=board, snip==nil, !snipping, !now.busy, !now.hushed else { return }
+        if !now.writing { boardSwitch() }
+        if let now=board, now.writing { now.tap(.clear) }
+    }
     var boardKey: String { swapKey?.label ?? combos["board"]?.label ?? "⌃⌥W" }      // 켜 둔 동안에는 짧은 것을 알려 준다
+    var freshLabel: String { freshKey?.label ?? "" }
     var screenHere: NSScreen? { NSScreen.screens.first(where:{$0.frame.contains(NSEvent.mouseLocation)}) ?? NSScreen.main }
     func openBoard(){
         guard board==nil else { return }
@@ -1445,11 +1473,12 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
         for stay in boardLeft.filter({ $0.at != made.number })+boardLeft.filter({ $0.at==made.number }) { made.recall(stay) }
         boardLeft=[]
         syncSwap(); made.begin(); publishState(); updatePointer()
-        made.canvas?.flash("화면에 바로 쓰세요 · \(boardKey): 마우스 ↔ 쓰기 · "+(made.past.isEmpty ? "Esc: 끝내기" : "↶: 지난 판서"))
+        made.canvas?.flash("화면에 바로 쓰세요 · \(boardKey): 마우스 ↔ 쓰기 · "+(freshKey == nil ? "" : freshLabel+": 지우고 새로 쓰기 · ")+(made.past.isEmpty ? "Esc: 끝내기" : "↶: 지난 판서"))
     }
     func closeBoard(){
         guard let old=board else { return }
-        board=nil; syncSwap(); boardLeft.append(old.finish()); old.vanish(); held=nil; asked=false; box?.refresh()
+        if !quiet { settleMouse() }              // 발표를 켠 채 확대해 둔 화면은 판서가 끝나도 남는다. 보던 곳에서 튀지 않게
+        board=nil; syncSwap(); boardLeft.append(old.finish()); old.vanish(); if leftAt==nil { held=nil }; asked=false; box?.refresh()
         if quiet { stopAction() } else { publishState(); updatePointer() }
     }
     // MARK: 다있쌤판서통합앱
@@ -1554,10 +1583,24 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
     }
     // 쓰기 시작했다. 여기서부터 화면을 붙들어 둔다.
     func grip(at point: NSPoint){
-        guard let board=board, board.writing, scale>1, held==nil, active, screen?.frame==board.stage else { return }
+        guard let board=board, board.writing, !board.slated, scale>1, held==nil, active, screen?.frame==board.stage else { return }
         held=NSPoint(x:max(board.stage.minX,min(board.stage.maxX,point.x)),y:max(board.stage.minY,min(board.stage.maxY,point.y)))
         updatePointer()
     }
+    // 펜을 내려놓아도 보던 화면이 그대로 있게 한다(사용자 요청, 2026-12-26). 마우스를 쓰는 동안에는 화면이 마우스를 따라가야 보이는 곳이 곧 눌리는
+    // 곳이므로, 붙들었던 화면을 그대로 두는 길은 하나뿐이다 — 마우스를 붙든 자리로 옮긴다. 다른 모니터에 가 있는 마우스는 데려오지 않는다.
+    func settleMouse(){
+        let mouse=NSEvent.mouseLocation
+        guard let at=held, active, scale>1, let stage=board?.stage, screen?.frame==stage, Presenter.on(stage,mouse) else { return }
+        let to=NSPoint(x:max(stage.minX,min(stage.maxX-1,at.x)),y:max(stage.minY+1,min(stage.maxY,at.y)))
+        guard to != mouse else { return }
+        held=to; leftAt=mouse; easedAt=CFAbsoluteTimeGetCurrent()
+        Presenter.carry(CGPoint(x:to.x,y:(NSScreen.screens.first?.frame.maxY ?? stage.maxY)-to.y))         // 받는 쪽은 위에서 아래로 잰다
+    }
+    // 뒤의 것을 이어 부르지 않으면 옮긴 뒤 잠깐(0.25초) 마우스가 굳는다. 시험은 이것을 바꿔 끼워 사용자의 마우스를 건드리지 않는다.
+    static var carry: (CGPoint)->Void = { CGWarpMouseCursorPosition($0); CGAssociateMouseAndMouseCursorPosition(1) }
+    // 맨 끝줄의 마우스는 frame.maxY 와 같은 값으로 읽혀 contains 로는 바깥이 된다.
+    static func on(_ stage: NSRect,_ point: NSPoint) -> Bool { stage.insetBy(dx:-1,dy:-1).contains(point) }
     // 판서가 확대 화면과 같은 곳을 보게 한다. 확대한 그림이 아직 없으면 원래 크기 그대로 둔다.
     func syncBoard(){
         guard let board=board else { return }
@@ -3719,8 +3762,8 @@ enum BoxKit {
         guard let long=long else { return at }
         return max(edge,min(at,room-edge-long))
     }
-    static func hint(_ hit: BoxHit, fixed: Bool, writing: Bool, ground: Board.Ground, key: String) -> String {
-        let slated=writing && ground != .clear
+    static func hint(_ hit: BoxHit, fixed: Bool, writing: Bool, ground: Board.Ground, key: String, fresh: String="") -> String {
+        let slated=writing && ground != .clear, quick=fresh.isEmpty ? "" : " (\(fresh))"
         switch hit {
         case .act: return ""          // 다있쌤 쪽 설명은 say(_:) 에 있다
         case .pick: return "고르기 (V) · 끌어 옮기고 모퉁이로 크기 · Delete 지우기"
@@ -3729,10 +3772,10 @@ enum BoxKit {
         case .heft: return "굵기 · 글자와 표시의 크기"
         case .undo: return "되돌리기 (Z)"
         case .redo: return "다시 하기 (Y)"
-        case .clear: return "모두 지우기 · 되돌리기로 살릴 수 있습니다"
+        case .clear: return writing ? "모두 지우고 새로 쓰기\(quick) · 되돌리기로 살릴 수 있습니다" : "모두 지우기 · 되돌리기로 살릴 수 있습니다"
         case .ground: return "바탕 바꾸기 (B) · 지금: "+ground.name
         case .mouse: return writing ? "마우스 쓰기 (스페이스바 · \(key)) · 판서와 확대를 둔 채 화면을 넘기거나 프로그램을 바꿉니다" : "이어서 쓰기 (\(key)) · 화면 끝의 연필을 눌러도 됩니다"
-        case .wipe: return writing ? "모두 지우고 마우스 쓰기 · 다시 쓸 때는 화면 끝의 연필을 누릅니다" : "모두 지우고 새로 쓰기 · 되돌리기로 살릴 수 있습니다"
+        case .wipe: return writing ? "모두 지우고 마우스 쓰기"+(fresh.isEmpty ? " · 다시 쓸 때는 화면 끝의 연필을 누릅니다" : " · 지우고 바로 새로 쓰려면 "+fresh) : "모두 지우고 새로 쓰기\(quick) · 되돌리기로 살릴 수 있습니다"
         case .smaller: return slated ? slate : "작게 · ⌃⌥ + 휠로도 됩니다"
         case .actual: return slated ? slate : "원래 크기로"
         case .larger: return slated ? slate : "크게 · ⌃⌥ + 휠로도 됩니다 · 쓰기 시작할 때까지 화면이 마우스를 따라갑니다"
@@ -3862,13 +3905,14 @@ final class BoardWindow: PinWindow {
     // 펜을 내려놓고 마우스를 쓴다. 쓴 것은 화면에 남는다. 칠판은 뒤가 보이지 않으므로 통째로 비켜 준다.
     func rest() {
         guard writing else { return }
+        host?.settleMouse()
         dropGrab(); closeEditor(keep:true); dropPalette()
         writing=false; chosen=nil; armed=nil; ignoresMouseEvents=true
         // 한 번 내렸다 올려야 글쇠가 쓰던 앱의 창으로 돌아간다. 남겨 둘 것이 없으면 내린 채로 둔다(화면을 덮는 창이 아예 없다).
         orderOut(nil)
         if ground == .clear && !(marks.isEmpty && ghosts.isEmpty) { orderFrontRegardless() }
         canvas?.needsDisplay=true; kit?.orderFrontRegardless(); kit?.tuck()
-        // 확대는 그대로 둔다. 붙들었던 화면이 풀려 마우스를 따라가므로 보이는 곳이 곧 눌리는 곳이다. 원래 크기면 화면 읽기만 끈다.
+        // 확대는 그대로 둔다. 여기서부터 화면이 마우스를 따라가므로 보이는 곳이 곧 눌리는 곳이다. 원래 크기면 화면 읽기만 끈다.
         if let host=host { if host.quiet && host.scale<=1 { host.stopAction() } else { host.updatePointer(); host.publishState() } }
     }
     func write() {
@@ -4236,7 +4280,7 @@ final class BoardBox: NSPanel {
     // 필통에 올리면 언제나 펼친다. 확대해 두었으면 연필에 올려도 펼친다(원래 크기로 돌아갈 단추가 이 안에 있다).
     func entered(pencil: Bool = false) {
         if !open, pencil, let board=board, !board.writing, board.sight.scale<=1 {
-            if tip?.isVisible != true { say("누르면 다시 씁니다 (\(board.host?.boardKey ?? "⌃⌥W"))",at:edge.flat ? NSRect(x:66,y:0,width:72,height:BoxKit.thin) : NSRect(x:0,y:66,width:BoxKit.thin,height:72)) }
+            if tip?.isVisible != true { say("누르면 다시 씁니다 (\(board.host?.boardKey ?? "⌃⌥W"))"+(board.host?.freshKey == nil ? "" : " · 지우고 새로 쓰기 (\(board.host!.freshLabel))"),at:edge.flat ? NSRect(x:66,y:0,width:72,height:BoxKit.thin) : NSRect(x:0,y:66,width:BoxKit.thin,height:72)) }
             return
         }
         greeting=false
@@ -4250,7 +4294,8 @@ final class BoardBox: NSPanel {
             self.setOpen(false)
         }
     }
-    func tuck() { greeting=false; if !fixed && !frame.contains(NSEvent.mouseLocation) { setOpen(false) } }
+    // leftAt: 방금 마우스를 다른 자리로 옮겨 놓았다(settleMouse). 이 위에 있던 것은 옮기기 전이다.
+    func tuck() { greeting=false; if !fixed && (host?.leftAt != nil || !frame.contains(NSEvent.mouseLocation)) { setOpen(false) } }
     func move(to at: CGFloat) {
         guard let room=stage?.visibleFrame.size else { return }
         spot=Double(max(0,min(1,(at-BoxKit.edge)/max(1,(edge.flat ? room.width : room.height)-BoxKit.whole-BoxKit.edge*2)))); place()
@@ -4307,7 +4352,7 @@ final class BoxView: NSView {
         guard let index=next else { kit.say(nil); return }
         let (rect,hit)=list[index]
         if case .act(let name)=hit { kit.say(kit.host?.suiteSay(name,fixed:kit.fixed),at:rect,green:true) }
-        else if let board=kit.board { kit.say(BoxKit.hint(hit,fixed:kit.fixed,writing:board.writing,ground:board.ground,key:board.host?.boardKey ?? "⌃⌥W"),at:rect) }
+        else if let board=kit.board { kit.say(BoxKit.hint(hit,fixed:kit.fixed,writing:board.writing,ground:board.ground,key:board.host?.boardKey ?? "⌃⌥W",fresh:board.host?.freshLabel ?? ""),at:rect) }
     }
     override func mouseDown(with event: NSEvent) {
         guard let kit=kit else { return }
@@ -4969,7 +5014,7 @@ enum NativeHost {
         if let keys=object["keys"] as? String { answer["keys"]=keys }
         // 판서를 아는 앱만 싣는다. 확장은 이것이 없으면 새 앱을 받으라고 알린다.
         if let on=object["suite"] as? Bool { answer["suite"]=on }        // 통합앱을 아는 앱만 싣는다
-        if let on=object["board"] as? Bool { answer["board"]=on; answer["boardKey"]=object["boardKey"] as? String ?? ""; answer["boardSwap"]=object["boardSwap"] as? String }
+        if let on=object["board"] as? Bool { answer["board"]=on; answer["boardKey"]=object["boardKey"] as? String ?? ""; answer["boardSwap"]=object["boardSwap"] as? String; answer["boardFresh"]=object["boardFresh"] as? String }
         // 표를 아는 앱만 이 둘을 쓴다. 옛 앱이 떠 있으면 없으므로 확장은 예전 길로 간다.
         if let ticket=object["snipTicket"] as? String { answer["snipTicket"]=ticket; answer["snipFile"]=object["snipFile"] as? String ?? "" }
         return answer

@@ -47,6 +47,7 @@ namespace BrowserSheriff {
     [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr window,int id);
     [DllImport("user32.dll")] public static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
     [DllImport("kernel32.dll",CharSet=CharSet.Auto)] public static extern IntPtr GetModuleHandle(string name);
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
@@ -2081,18 +2082,18 @@ namespace BrowserSheriff {
       }
       return "";
     }
-    public static string Hint(string act,bool pinned,bool writing,int ground,string combo){
-      int i=InkKit.Number(act);
+    public static string Hint(string act,bool pinned,bool writing,int ground,string combo,string fresh=""){
+      int i=InkKit.Number(act);string quick=fresh.Length==0?"":" ("+fresh+")";
       if(i>=0&&act[0]=='t')return i<Hints.Length?Hints[i]:"";
       if(i>=0&&act[0]=='c')return i==InkKit.CustomIndex?"다른 색 고르기":"색 ("+(i+1)+") · 형광펜은 색을 따로 기억합니다";
       if(i>=0)return "굵기 · 글자와 표시의 크기";
       if(act=="pick")return "고르기 (V) · 끌어 옮기고 모퉁이로 크기 · Delete 지우기";
       if(act=="undo")return "되돌리기 (Z)";
       if(act=="redo")return "다시 하기 (Y)";
-      if(act=="clear")return "모두 지우기 · 되돌리기로 살릴 수 있습니다";
+      if(act=="clear")return writing?"모두 지우고 새로 쓰기"+quick+" · 되돌리기로 살릴 수 있습니다":"모두 지우기 · 되돌리기로 살릴 수 있습니다";
       if(act=="ground")return "바탕 바꾸기 (B) · 지금: "+Grounds[ground];
       if(act=="mouse")return writing?"마우스 쓰기 (스페이스바 · "+combo+") · 판서와 확대를 둔 채 화면을 넘기거나 프로그램을 바꿉니다":"이어서 쓰기 ("+combo+") · 화면 끝의 연필을 눌러도 됩니다";
-      if(act=="wipe")return writing?"모두 지우고 마우스 쓰기 · 다시 쓸 때는 화면 끝의 연필을 누릅니다":"모두 지우고 새로 쓰기 · 되돌리기로 살릴 수 있습니다";
+      if(act=="wipe")return writing?"모두 지우고 마우스 쓰기"+(fresh.Length==0?" · 다시 쓸 때는 화면 끝의 연필을 누릅니다":" · 지우고 바로 새로 쓰려면 "+fresh):"모두 지우고 새로 쓰기"+quick+" · 되돌리기로 살릴 수 있습니다";
       if(writing&&ground>0&&Array.IndexOf(Zooms,act)>=0)return Slate;
       if(act=="smaller")return "작게 · Ctrl + Alt + 휠로도 됩니다";
       if(act=="actual")return "원래 크기로";
@@ -2161,6 +2162,7 @@ namespace BrowserSheriff {
       }
       public bool Writing {get{return writing;}}
       public string Combo {get{return host.BoardKey;}}
+      public string Fresh {get{return host.FreshKey;}}
       // 칠판이 화면을 가리고 있다. 마우스를 쓰는 동안에는 칠판이 비켜 있으므로 뒤의 화면을 확대할 수 있다.
       public bool Slated {get{return writing&&ground>0;}}
       // 도구 상자가 물어보는 것: 지금 모습 한 줄, 켜져 있는 단추, 흐리게 보일 단추
@@ -2703,7 +2705,7 @@ namespace BrowserSheriff {
     void Entered(bool pencil){
       leaving.Stop();PinForm.BoardForm board=Board;
       if(!open&&pencil&&board!=null&&!board.Writing&&board.Sight<=1.001f){
-        if(Tip==null||!Tip.Visible)Say("누르면 다시 씁니다 ("+host.BoardKey+")",Flat?new RectangleF(66,0,72,BoardKit.Thin):new RectangleF(0,66,BoardKit.Thin,72),false);
+        if(Tip==null||!Tip.Visible)Say("누르면 다시 씁니다 ("+host.BoardKey+")"+(host.FreshKey==""?"":" · 지우고 새로 쓰기 ("+host.FreshKey+")"),Flat?new RectangleF(66,0,72,BoardKit.Thin):new RectangleF(0,66,BoardKit.Thin,72),false);
         return;
       }
       greeting=false;
@@ -2735,7 +2737,7 @@ namespace BrowserSheriff {
       if(next<0){Say(null,RectangleF.Empty,false);return;}
       RectangleF at=sheet.Cells[next].Key;string act=sheet.Cells[next].Value;PinForm.BoardForm board=Board;
       if(act[0]=='@')Say(host.SuiteSay(act.Substring(1),pinned),at,true);
-      else if(board!=null)Say(BoardKit.Hint(act,pinned,board.Writing,board.Ground,board.Combo),at,false);
+      else if(board!=null)Say(BoardKit.Hint(act,pinned,board.Writing,board.Ground,board.Combo,board.Fresh),at,false);
     }
     protected override void OnMouseDown(MouseEventArgs e){
       if(e.Button!=MouseButtons.Left)return;
@@ -3522,7 +3524,7 @@ namespace BrowserSheriff {
         +"단축키는 사이드바 ‘발표 → 단축키 안내 · 바꾸기’ 에서 바꿉니다.\n"
         +"핀 위에서 휠 크기, Ctrl+휠 투명도, 오른쪽 클릭 메뉴, Esc 닫기.\n"
         +"✎ 그리기(d): 펜 p · 선 l · 화살표 a · 원 o · 사각형 r ·\n모자이크 m · 글자 t · 클릭 표시 c · 지우개 e ·\n고르기 v · 되돌리기 z\n"
-        +"\n[화면에 판서하기] "+combos["board"].Label+"\n화면에 바로 씁니다. 도구 상자는 오른쪽 끝 연필에 마우스를\n올리면 나오고, 압정을 누르면 고정됩니다.\n화면을 넘기거나 프로그램을 바꿀 때는 맨 위의 ‘마우스’(스페이스바)나 ‘지우고 마우스’,\n다시 쓸 때는 화면 끝의 연필을 누릅니다.\n켜 둔 동안에는 Alt+A 를 누를 때마다 쓰기와 마우스를 오가고, 쓰는 중의 Esc 는 판서를 끝냅니다.\n확대하며 쓰기: 상자의 − 1.0× + 또는 Control + Alt + 휠. 발표를 켜지 않아도 됩니다. 쓰기 시작하면 화면이 그 자리에 멈춥니다.\n"
+        +"\n[화면에 판서하기] "+combos["board"].Label+"\n화면에 바로 씁니다. 도구 상자는 오른쪽 끝 연필에 마우스를\n올리면 나오고, 압정을 누르면 고정됩니다.\n화면을 넘기거나 프로그램을 바꿀 때는 맨 위의 ‘마우스’(스페이스바)나 ‘지우고 마우스’,\n다시 쓸 때는 화면 끝의 연필을 누릅니다.\n켜 둔 동안에는 Alt+A 를 누를 때마다 쓰기와 마우스를 오가고, Alt+D 는 모두 지우고 새로 씁니다. 쓰는 중의 Esc 는 판서를 끝냅니다.\n확대하며 쓰기: 상자의 − 1.0× + 또는 Control + Alt + 휠. 발표를 켜지 않아도 됩니다. 쓰기 시작하면 화면이 그 자리에 멈추고, 마우스로 바꿔도 보던 곳이 그대로 있습니다.\n"
         +"\n[모니터가 여러 대일 때]\n화면 확대·집중 모드·포인터 원·화면 조각 핀은 모든\n"
         +"모니터에서 됩니다. 확대는 커서가 있는 모니터에만 걸리고\n모니터마다 배율이 따로입니다. "
         +"화면 녹화·업로드·계정 연결은 없습니다.";
@@ -3572,6 +3574,7 @@ namespace BrowserSheriff {
     }
     void HotKey(int id){
       if(id==SwapId){SwapBoard();return;}
+      if(id==FreshId){FreshBoard();return;}
       if(id==OutId){ZoomOut();return;}
       string name=(id>=1&&id<=Keys2.All.Length)?Keys2.All[id-1]:null;
       if(name=="present"){if(active&&!quiet)Stop();else{Start();if(active)help.Hide();}}
@@ -3627,8 +3630,15 @@ namespace BrowserSheriff {
     }
     // 쓰기 시작했다. 여기서부터 화면을 붙들어 둔다. 펜을 따라 화면이 흐르면 글씨를 쓸 수 없다.
     public void Grip(Point at){
-      if(!active||board==null||!board.Writing||held.HasValue||LevelOf(board.Stage)<=1.001f)return;
+      if(!active||board==null||!board.Writing||board.Slated||held.HasValue||LevelOf(board.Stage)<=1.001f)return;
       held=at;viewDirty=true;UpdateView();
+    }
+    // 펜을 내려놓아도 보던 화면이 그대로 있게 한다(사용자 요청, 2026-12-26). 마우스를 쓰는 동안에는 화면이 마우스를 따라가야 보이는 곳이 곧 눌리는
+    // 곳이므로, 붙들었던 화면을 그대로 두는 길은 하나뿐이다 — 마우스를 붙든 자리로 옮긴다. 다른 모니터에 가 있는 마우스는 데려오지 않는다.
+    void SettleMouse(){
+      if(!active||board==null||!held.HasValue||LevelOf(board.Stage)<=1.001f)return;
+      Rectangle stage=board.Stage;Point to=held.Value;if(!stage.Contains(Cursor.Position))return;
+      Native.SetCursorPos(Math.Max(stage.Left,Math.Min(stage.Right-1,to.X)),Math.Max(stage.Top,Math.Min(stage.Bottom-1,to.Y)));
     }
     // 판서가 렌즈와 같은 곳을 보게 한다.
     // Esc 를 누르고 있는 동안. 판서로 켠 확대 화면도 함께 걷는다. 나머지는 뗄 때 CloseBoard 가 한다.
@@ -3893,7 +3903,7 @@ namespace BrowserSheriff {
       int through=0;foreach(PinForm pin in pins)if(pin.Through)through++;
       try{
         File.WriteAllText(StateFile,JsonSerializer.Serialize(new{
-          presenting=active&&!quiet,focus=focus,pins=pins.Count,through=through,hotkeys=active&&!quiet?4:0,keys=Keys2.Text(combos),board=board!=null&&board.Writing,boardKey=combos["board"].Text(),boardSwap=swap!=0?"alt+"+(char)swap:"",suite=bar!=null,badge=badge!=null&&!badge.IsDisposed,
+          presenting=active&&!quiet,focus=focus,pins=pins.Count,through=through,hotkeys=active&&!quiet?4:0,keys=Keys2.Text(combos),board=board!=null&&board.Writing,boardKey=combos["board"].Text(),boardSwap=swap!=0?"alt+"+(char)swap:"",boardFresh=fresh!=0?"alt+"+(char)fresh:"",suite=bar!=null,badge=badge!=null&&!badge.IsDisposed,
           camera=cameraView!=null&&!cameraView.IsDisposed&&cameraView.Visible,
           // 앱이 마지막으로 건넨 말. 트레이 풍선이 윈도우 설정 때문에 안 보일 수 있어 여기에도 둔다.
           notice=notice,noticeAt=noticeAt,noticeAtMs=noticeAtMs,
@@ -4111,17 +4121,27 @@ namespace BrowserSheriff {
     }
     // 단축키(Ctrl+Alt+W, 켜 둔 동안에는 Alt+A 도). 켜고 나면 쓰기와 마우스를 오간다. 끝내는 것은 Esc 와 상자의 ✕, 그리고 도크 · 메뉴의 ✎.
     void SwitchBoard(){
-      if(board==null||!board.Writing)ToggleBoard();
-      else if(snipper==null&&!snipping&&!board.Busy)board.Tap("mouse");
+      if(board==null||!board.Writing){
+        PinForm.BoardForm old=board;ToggleBoard();
+        // 글쇠로 돌아오면 보던 화면을 그대로 붙든다(사용자 요청, 2026-12-26). 연필을 눌러 돌아오면 마우스가 화면 끝에 있으므로 쓰기 시작할 때까지 따라간다.
+        if(old!=null&&board==old)Grip(Cursor.Position);
+      }else if(snipper==null&&!snipping&&!board.Busy)board.Tap("mouse");
     }
     // 판서를 켜 둔 동안에만 듣는 짧은 글쇠(사용자 요청, 2026-12-26). 왼손 엄지와 A 로 쓰기와 마우스를 오간다. 끝내면 곧바로 돌려준다 —
     // 늘 쥐고 있으면 다른 프로그램의 같은 글쇠를 빼앗는다. 다른 프로그램이 이미 가졌으면 Alt+Q, 그것도 안 되면 Ctrl+Alt+W 만 남는다.
     // 쓰기와 마우스를 오갈 때는 건드리지 않는다. 누르고 있는 사이에 놓으면 되풀이 신호가 뒤의 앱으로 들어간다.
     const int SwapId=40;static readonly int[] SwapKeys={0x41,0x51};int swap=0;
+    // 같은 때만 듣는 ‘모두 지우고 새로 쓰기’(사용자 요청, 2026-12-26). A 에 바로 붙은 S 는 빗눌리면 쓴 것이 지워지므로 한 칸 건너 D 다. 못 얻으면 Alt+E.
+    const int FreshId=42;static readonly int[] FreshKeys={0x44,0x45};int fresh=0;
     void SyncSwap(){
-      if((board!=null)==(swap!=0)||help==null||help.IsDisposed||!help.IsHandleCreated)return;
-      if(board==null){Native.UnregisterHotKey(help.Handle,SwapId);swap=0;return;}
-      foreach(int key in SwapKeys)if(Native.RegisterHotKey(help.Handle,SwapId,0x4001,(uint)key)){swap=key;return;}   // MOD_NOREPEAT|MOD_ALT
+      if(help==null||help.IsDisposed||!help.IsHandleCreated)return;
+      swap=TakeKey(SwapId,swap,SwapKeys);fresh=TakeKey(FreshId,fresh,FreshKeys);
+    }
+    int TakeKey(int id,int now,int[] list){
+      if((board!=null)==(now!=0))return now;
+      if(board==null){Native.UnregisterHotKey(help.Handle,id);return 0;}
+      foreach(int key in list)if(Native.RegisterHotKey(help.Handle,id,0x4001,(uint)key))return key;   // MOD_NOREPEAT|MOD_ALT
+      return 0;
     }
     // 펜을 내려놓은 채 확대해 둔 동안의 Esc(사용자 요청, 2026-12-26). 판서 창에는 글쇠가 오지 않으므로 이때만 Esc 를 빌려 원래 크기로 돌린다.
     // 발표 중의 Esc 와 같은 차례다(확대부터). 원래 크기면 빌리지 않는다 — 글 입력 · 슬라이드 쇼의 Esc 는 쓰던 프로그램의 것이다.
@@ -4145,11 +4165,17 @@ namespace BrowserSheriff {
     void ZoomOut(){if(board!=null&&!board.Writing)BoardZoom(1,false);}
     // 글자는 우리가 가져가므로 쓰던 프로그램에는 Alt 만 눌렀다 뗀 것으로 보이고, 그러면 메뉴 막대가 열린다.
     // 아무 뜻도 없는 글쇠(0xE8, 비어 있는 번호)를 Alt 를 누르고 있는 사이에 끼워 막는다.
-    void SwapBoard(){
-      if((Native.GetAsyncKeyState(0x12)&0x8000)!=0){Native.keybd_event(0xE8,0,0,UIntPtr.Zero);Native.keybd_event(0xE8,0,2,UIntPtr.Zero);}
-      SwitchBoard();
+    static void CalmAlt(){if((Native.GetAsyncKeyState(0x12)&0x8000)!=0){Native.keybd_event(0xE8,0,0,UIntPtr.Zero);Native.keybd_event(0xE8,0,2,UIntPtr.Zero);}}
+    void SwapBoard(){CalmAlt();SwitchBoard();}
+    // 단축키(켜 둔 동안 Alt+D): 모두 지우고 새로 쓴다. 마우스를 쓰는 중이었으면 Alt+A 와 같은 길로 쓰기로 돌아온 뒤 지운다. ↶ 로 살아난다.
+    void FreshBoard(){
+      CalmAlt();
+      if(board==null||snipper!=null||snipping||shooting||board.Busy)return;
+      if(!board.Writing)SwitchBoard();
+      if(board!=null&&board.Writing)board.Tap("clear");
     }
     public string BoardKey {get{return swap!=0?"Alt+"+(char)swap:combos["board"].Label;}}      // 켜 둔 동안에는 짧은 것을 알려 준다
+    public string FreshKey {get{return fresh!=0?"Alt+"+(char)fresh:"";}}
     void OpenBoard(){
       if(board!=null)return;
       if(snipper!=null||snipping){Tell("화면 조각을 고른 뒤에 켜 주세요");return;}
@@ -4162,12 +4188,13 @@ namespace BrowserSheriff {
         boardLeft.Clear();
         board.Begin();
         if(board==null)return;                    // 첫 그림을 그리지 못해 스스로 닫혔다
-        SyncSwap();board.Say("화면에 바로 쓰세요 · "+BoardKey+": 마우스 ↔ 쓰기 · "+(again?"↶: 지난 판서":"Esc: 끝내기"));
+        SyncSwap();board.Say("화면에 바로 쓰세요 · "+BoardKey+": 마우스 ↔ 쓰기 · "+(fresh==0?"":FreshKey+": 지우고 새로 쓰기 · ")+(again?"↶: 지난 판서":"Esc: 끝내기"));
       }catch(Exception e){BoardBroke(e.Message);return;}
       SettleBoard();PublishState();
     }
     public void CloseBoard(){
       if(board==null)return;
+      if(!quiet)SettleMouse();                    // 발표를 켠 채 확대해 둔 화면은 판서가 끝나도 남는다. 보던 곳에서 튀지 않게
       PinForm.BoardForm old=board;board=null;held=null;shooting=false;SyncSwap();
       Leave(old);if(bar!=null)bar.Follow();
       if(quiet){Stop();return;}                   // 여기서 상태도 알린다
@@ -4254,8 +4281,8 @@ namespace BrowserSheriff {
     public void BoardBroke(string why){CloseBoard();Tell("판서를 켜지 못했습니다 · "+why);}
     // 마우스 쓰기와 판서를 오갔다. 확대한 화면을 붙들거나 놓고, 핀이 판서를 덮었으면 바로잡는다.
     public void BoardChanged(){viewDirty=true;SettleBoard();PublishState();}
-    // 펜을 내려놓았다. 확대는 그대로 둔다. 붙들었던 화면이 풀려 마우스를 따라가므로 보이는 곳이 곧 눌리는 곳이다. 원래 크기면 렌즈만 치운다.
-    public void BoardRested(){if(quiet&&!AnyZoom())Stop();BoardChanged();}
+    // 펜을 내려놓았다. 확대는 그대로 둔다. 여기서부터 화면이 마우스를 따라가므로 보이는 곳이 곧 눌리는 곳이다. 원래 크기면 렌즈만 치운다.
+    public void BoardRested(){SettleMouse();if(quiet&&!AnyZoom())Stop();BoardChanged();}
     public void SettleBoard(){orderAgain=0;KeepOrder();}
     // 저장하려고 화면을 찍는 동안 포인터 원 · 집중 덮개 · 확대 렌즈를 감춘다. 다음 틱에 도로 올라오지 않게 UpdateView 도 멈춘다.
     public void Shoot(bool on){
@@ -4778,7 +4805,7 @@ namespace BrowserSheriff {
     }
     // Notice/NoticeAtMs: 앱이 마지막으로 건넨 말. 윈도우는 알림이 꺼져 있으면 트레이 풍선이
     // 안 보이므로(실기기 확인) 사이드바가 대신 보여 줄 수 있게 답에 실어 보낸다(v0.39.6 계약).
-    sealed class Shown {public bool Presenting,Focus,Running,Camera;public int Pins,Through;public string Keys,Notice,SnipTicket,SnipFile,BoardKey,BoardSwap;public bool Board;public bool? Suite;public long NoticeAtMs;}
+    sealed class Shown {public bool Presenting,Focus,Running,Camera;public int Pins,Through;public string Keys,Notice,SnipTicket,SnipFile,BoardKey,BoardSwap,BoardFresh;public bool Board;public bool? Suite;public long NoticeAtMs;}
     static int Count(JsonElement root,string key){
       JsonElement node;int value;
       if(!root.TryGetProperty(key,out node)||!node.TryGetInt32(out value))return 0;
@@ -4804,6 +4831,7 @@ namespace BrowserSheriff {
           if(root.TryGetProperty("boardKey",out node)&&node.ValueKind==JsonValueKind.String){
             now.BoardKey=node.GetString();now.Board=root.TryGetProperty("board",out node)&&node.ValueKind==JsonValueKind.True;
             if(root.TryGetProperty("boardSwap",out node)&&node.ValueKind==JsonValueKind.String)now.BoardSwap=node.GetString();
+            if(root.TryGetProperty("boardFresh",out node)&&node.ValueKind==JsonValueKind.String)now.BoardFresh=node.GetString();
           }
           // 통합앱을 아는 앱만 싣는다
           if(root.TryGetProperty("suite",out node))now.Suite=node.ValueKind==JsonValueKind.True;
@@ -4830,7 +4858,7 @@ namespace BrowserSheriff {
         {"presenting",now.Presenting},{"focus",now.Focus},{"pins",now.Pins},{"through",now.Through},{"camera",now.Camera},
         {"notice",now.Notice},{"noticeAtMs",now.NoticeAtMs}};
       if(now.Keys!=null)answer["keys"]=now.Keys;
-      if(now.BoardKey!=null){answer["board"]=now.Board;answer["boardKey"]=now.BoardKey;if(now.BoardSwap!=null)answer["boardSwap"]=now.BoardSwap;}else if(!running)answer["board"]=false;
+      if(now.BoardKey!=null){answer["board"]=now.Board;answer["boardKey"]=now.BoardKey;if(now.BoardSwap!=null)answer["boardSwap"]=now.BoardSwap;if(now.BoardFresh!=null)answer["boardFresh"]=now.BoardFresh;}else if(!running)answer["board"]=false;
       if(now.Suite!=null)answer["suite"]=now.Suite.Value;else if(!running)answer["suite"]=false;
       // 앱이 꺼져 있으면 곧 뜰 앱은 이 판(표를 안다)이다. 떠 있는 앱이 옛 판이면 두 값을 빼서 확장이 예전 길로 가게 한다.
       if(now.SnipTicket!=null){answer["snipTicket"]=now.SnipTicket;answer["snipFile"]=now.SnipFile??"";}

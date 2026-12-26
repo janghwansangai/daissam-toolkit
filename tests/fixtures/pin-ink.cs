@@ -161,6 +161,7 @@ namespace BrowserSheriff {
     public static IntPtr GetTopWindow(IntPtr w){return Z.Count>0?Z[0]:IntPtr.Zero;}public static IntPtr GetWindow(IntPtr w,uint c){int i=Z.IndexOf(w);return i>=0&&i+1<Z.Count?Z[i+1]:IntPtr.Zero;}
     public static bool Stubborn=false;public static int Mag=0;public struct Point{public int X,Y;} public struct MagMatrix{public float M00,M02,M11,M12,M22;} public static MagMatrix Seen;public static bool MagSetWindowTransform(IntPtr w,ref MagMatrix m){Seen=m;return true;}
     public static bool MagInitialize(){Mag++;return true;} public static bool MagUninitialize(){Mag--;return true;} public static bool GetCursorPos(out Point p){p=new Point{X=Control.MousePosition.X,Y=Control.MousePosition.Y};return true;}
+    public static List<System.Drawing.Point> Carried=new List<System.Drawing.Point>();public static bool Refuse=false;public static bool SetCursorPos(int x,int y){Carried.Add(new System.Drawing.Point(x,y));if(Refuse)return false;Control.MousePosition=new System.Drawing.Point(x,y);return true;}
     // 휠 훅. 실제 콜백(WheelHook)을 그대로 부르고, 다음으로 넘겼는지 삼켰는지를 돌려준다.
     public delegate IntPtr Hook(int code,IntPtr message,IntPtr data);public struct Mouse{public Point pt;public uint mouseData,flags,time;public UIntPtr extra;} public static Hook Low;public static int Hooks=0;
     public static IntPtr SetWindowsHookEx(int type,Hook callback,IntPtr module,uint thread){if(type!=14||Low!=null)throw new Exception("휠 훅을 두 번 걸었다");Low=callback;Hooks++;return new IntPtr(900+Hooks);} public static bool UnhookWindowsHookEx(IntPtr h){if(Low==null)throw new Exception("없는 훅을 풀었다");Low=null;return true;}
@@ -184,7 +185,7 @@ namespace BrowserSheriff {
     public const string ShotsName="캡처이미지";public static string Saved="";public static string SavePin(Image i,string prefix="다있쌤-핀-"){i.Alive();Saved=prefix;return "a.png";}
     public static string Box;public static int Grabs=0,GrabFails=0;public static Bitmap Grab(Rectangle r,IntPtr without){Grabs++;if(GrabFails>0){GrabFails--;throw new InvalidOperationException("찍지 못함");}return new Bitmap(r.Width,r.Height);}
     public string Told="";public void Tell(string t){Told=t;}public Form snipper;public bool snipping=false,viewDirty=false;public static float Dots=1;public static float ScaleOf(Point p){return Dots;}
-    public Form help=new Form();public Presenter(){IntPtr made=help.Handle;} public void Swap_(){SwapBoard();Control.Pump();} public void Out_(){ZoomOut();Control.Pump();}
+    public Form help=new Form();public Presenter(){IntPtr made=help.Handle;} public void Swap_(){SwapBoard();Control.Pump();} public void Fresh_(){FreshBoard();Control.Pump();} public void Out_(){ZoomOut();Control.Pump();}
     /*HOST*/
     /*ZOOM*/
     public bool quiet=false,active=false,initialized=false,focus=false,drawnFocus=false;public int hooks=0;long zoomedAt=0;int focusRadius=170,ringSpan=104,lastX,lastY,drawnRadius=-1;string trayText="",ringHex="";double focusDim=.5;

@@ -129,9 +129,18 @@ namespace BrowserSheriff {
       b.Lift_(Keys.Escape);Native.EscDown=false;Control.Pump();Is("Esc: 기다리던 시계도 남지 않는다",!Timer.Running.Any(t=>t.Interval==50));Is("글쇠: Esc 로 판서를 끝낸다",h.board==null&&b.IsDisposed);turn();b=h.board;box=b.Kit;Is("글쇠: 단축키로 켠다",b!=null&&b.Writing&&Marks(b).Count==0);Hit(b,Keys.Z);Is("글쇠: Esc 로 끝낸 것도 되살아난다",Marks(b).Count==kept,Marks(b).Count+"/"+kept);
       b.Push_(Keys.Escape);Timer.FireAll(50);Control.Pump();Is("Esc: 뗐다는 신호가 오지 않아도 곧 끝난다",h.board==null&&b.IsDisposed);turn();b=h.board;box=b.Kit;Hit(b,Keys.Z);Is("Esc: 그래도 쓴 것은 되살아난다",Marks(b).Count==kept);
       // 짧은 글쇠(사용자 요청, 2026-12-26): 판서를 켜 둔 동안에만 Alt+A 를 갖는다. 오갈 때는 다시 걸지 않는다
-      int calls=Native.HotCalls;Is("짧은 글쇠: 켜 둔 동안 Alt+A 하나를 갖는다",Native.Hot.Count==1&&Native.Hot[40]==0x41&&h.BoardKey=="Alt+A");
+      int calls=Native.HotCalls;Is("짧은 글쇠: 켜 둔 동안 Alt+A 와 Alt+D 를 갖는다",Native.Hot.Count==2&&Native.Hot[40]==0x41&&h.BoardKey=="Alt+A"&&Native.Hot[42]==0x44&&h.FreshKey=="Alt+D");
       Native.Sent.Clear();Control.ModifierKeys=Keys.Alt;h.Swap_();bool eased=!b.Writing&&h.board==b;h.Swap_();Control.ModifierKeys=Keys.None;
-      Is("짧은 글쇠: 누를 때마다 쓰기와 마우스를 오간다",eased&&b.Writing&&Form.ActiveForm==b&&Native.HotCalls==calls&&Native.Hot.Count==1);
+      Is("짧은 글쇠: 누를 때마다 쓰기와 마우스를 오간다",eased&&b.Writing&&Form.ActiveForm==b&&Native.HotCalls==calls&&Native.Hot.Count==2);
+      // 모두 지우고 새로 쓰기 Alt+D(사용자 요청, 2026-12-26)
+      int wrote=marks().Count;h.Fresh_();Is("새로 쓰기: 쓰는 중에 누르면 모두 지우고 그대로 쓴다",wrote>0&&marks().Count==0&&b.Writing&&Form.ActiveForm==b);h.Fresh_();Hit(b,Keys.Z);Is("새로 쓰기: 두 번 눌러도 ↶ 한 번에 되살아난다",marks().Count==wrote,marks().Count+"/"+wrote);
+      h.Swap_();bool idle=!b.Writing;h.Fresh_();Is("새로 쓰기: 마우스를 쓰는 중에 누르면 지우고 쓰기로 돌아온다",idle&&b.Writing&&marks().Count==0&&h.board==b&&Form.ActiveForm==b&&Native.HotCalls==calls);Hit(b,Keys.Z);
+      Hit(b,Keys.P);b.Down_(new Point(300,900));b.Move_(new Point(340,920));h.Fresh_();bool drawn=marks().Count>=wrote&&b.Writing;b.Up_(new Point(360,930));Control.Pump();Is("새로 쓰기: 긋는 중에는 듣지 않는다",drawn&&marks().Count==wrote+1,marks().Count+"/"+wrote);Hit(b,Keys.Z);
+      Native.EscDown=true;b.Push_(Keys.Escape);h.Fresh_();Is("새로 쓰기: 끝내는 Esc 를 누르고 있는 동안에는 듣지 않는다",marks().Count==wrote&&h.board==b);b.Lift_(Keys.Escape);Native.EscDown=false;Control.Pump();h.Fresh_();Is("새로 쓰기: 꺼져 있으면 아무 일도 없다",h.board==null&&h.FreshKey==""&&Native.Hot.Count==0);turn();b=h.board;box=b.Kit;Hit(b,Keys.Z);Is("새로 쓰기: 쓴 것은 그대로",marks().Count==wrote);
+      Native.Sent.Clear();Control.ModifierKeys=Keys.Alt;h.Fresh_();Control.ModifierKeys=Keys.None;Is("새로 쓰기: Alt 를 떼도 메뉴가 열리지 않는다",Native.Sent.SequenceEqual(new uint[]{0xE8,0x2E8}));Hit(b,Keys.Z);
+      Is("새로 쓰기: 이름표가 글쇠를 알려 준다",BoardKit.Hint("clear",false,true,0,"","Alt+D").StartsWith("모두 지우고 새로 쓰기 (Alt+D)")&&BoardKit.Hint("wipe",false,false,0,"","Alt+D").StartsWith("모두 지우고 새로 쓰기 (Alt+D)")&&BoardKit.Hint("wipe",false,true,0,"","Alt+D").EndsWith("Alt+D")&&!BoardKit.Hint("clear",false,true,0,"").Contains("("));
+      h.CloseBoard();Native.Owned.Add(0x44);turn();Is("새로 쓰기: Alt+D 를 다른 프로그램이 가졌으면 Alt+E",Native.Hot[42]==0x45&&h.FreshKey=="Alt+E"&&Native.Hot[40]==0x41);h.CloseBoard();Native.Owned.Add(0x45);turn();Is("새로 쓰기: 둘 다 못 얻으면 이름표에서 뺀다",!Native.Hot.ContainsKey(42)&&h.FreshKey==""&&Native.Hot.Count==1);h.CloseBoard();Native.Owned.Clear();turn();b=h.board;box=b.Kit;Hit(b,Keys.Z);
+      calls=Native.HotCalls;Native.Sent.Clear();Control.ModifierKeys=Keys.Alt;h.Swap_();h.Swap_();Control.ModifierKeys=Keys.None;
       Is("짧은 글쇠: Alt 를 떼도 메뉴가 열리지 않게 빈 글쇠를 끼운다",Native.Sent.SequenceEqual(new uint[]{0xE8,0x2E8,0xE8,0x2E8}));Native.Sent.Clear();h.Swap_();h.Swap_();Is("짧은 글쇠: Alt 를 이미 뗐으면 아무것도 보내지 않는다",Native.Sent.Count==0&&b.Writing);
       // 상자는 글쇠로 바꾼 것도 곧바로 보여 준다: 마지막으로 그린 모습이 지금 모습과 같은가(펼침 · 접힘)
       Func<bool> fresh=()=>Of<string>(box,"seen").StartsWith(b.Face()+"|");bool follows=fresh();box.SetPinned(true);for(int i=0;i<4;i++){string was=b.Face();h.Swap_();follows=follows&&fresh()&&box.Open&&b.Face()!=was;}
@@ -139,7 +148,7 @@ namespace BrowserSheriff {
       Is("상태 표시: 상자와 연필이 글쇠를 따라 바뀐다",follows&&b.Writing&&BoardKit.Mode(true)=="판서"&&BoardKit.Mode(false)=="마우스");
       h.CloseBoard();Is("짧은 글쇠: 끝내면 곧바로 돌려준다",Native.Hot.Count==0&&h.BoardKey=="Ctrl+Alt+W");
       Native.Owned.Add(0x41);h.OpenBoard();Is("짧은 글쇠: 다른 프로그램이 가졌으면 Alt+Q 로 비킨다",Native.Hot[40]==0x51&&h.BoardKey=="Alt+Q"&&h.board.Combo=="Alt+Q");h.CloseBoard();
-      Native.Owned.Add(0x51);h.OpenBoard();h.board.Kit.Place();Is("짧은 글쇠: 둘 다 못 얻으면 Ctrl+Alt+W 만 남고 판서는 그대로 된다",Native.Hot.Count==0&&h.BoardKey=="Ctrl+Alt+W"&&h.board.Writing);turn();turn();h.CloseBoard();Native.Owned.Clear();
+      Native.Owned.Add(0x51);h.OpenBoard();h.board.Kit.Place();Is("짧은 글쇠: 둘 다 못 얻으면 Ctrl+Alt+W 만 남고 판서는 그대로 된다",!Native.Hot.ContainsKey(40)&&h.FreshKey=="Alt+D"&&h.BoardKey=="Ctrl+Alt+W"&&h.board.Writing);turn();turn();h.CloseBoard();Native.Owned.Clear();
       h.OpenBoard();b=h.board;box=b.Kit;Control.Pump();
       // 발표 중에는 훅이 듣는다. 꾹 누른 단축키는 되풀이해 오지만 한 번만 바꾸고, Esc 는 판서가 받는다
       h.pointer.Close();h.Present();Control.ModifierKeys=Keys.Control|Keys.Alt;bool eaten=h.Tap_(Keys.W,true),flip=!b.Writing;for(int i=0;i<7;i++)eaten=eaten&&h.Tap_(Keys.W,true);flip=flip&&!b.Writing;h.Tap_(Keys.W,false);h.Tap_(Keys.W,true);h.Tap_(Keys.W,false);Control.ModifierKeys=Keys.None;
@@ -232,6 +241,14 @@ namespace BrowserSheriff {
       Is("쉬는 확대: 마우스를 써도 확대가 남는다",!b.Writing&&h.active&&h.quiet&&b.Level==shown&&shown=="2.5×"&&lens.Visible&&Native.Mag==1&&view()!=b.Bounds,b.Level+" "+h.active);
       Is("쉬는 확대: 붙들었던 화면을 놓는다",Of<Point?>(h,"held")==null);Func<bool> hits=()=>{foreach(Point at in new[]{new Point(0,0),new Point(1919,0),new Point(5,1079),new Point(1919,1079),new Point(960,540),new Point(1333,71)}){mouse(at.X,at.Y);PointF p=page(new PointF(at.X,at.Y));if(!Near(p.X,at.X,lens.Level)||!Near(p.Y,at.Y,lens.Level))return false;PointF s=spotAt(""),w0=page(marks().Last().From);if(!Near(s.X,w0.X,1)||!Near(s.Y,w0.Y,1))return false;}return true;};
       Is("쉬는 확대: 보이는 곳이 곧 눌리는 곳이고 글씨도 함께 움직인다",hits());
+      // 쓰기 ↔ 마우스를 오가도 보던 자리가 그대로다(사용자 요청, 2026-12-26)
+      Point lefty=new Point(230,320),apart=new Point(1100,560);mouse(lefty.X,lefty.Y);h.Swap_();Rectangle looks=view();Point eye=lens.Corner;
+      Is("자리 유지: 글쇠로 다시 쓰면 그 자리에서 붙든다",b.Writing&&Of<Point?>(h,"held")==lefty);mouse(apart.X,apart.Y);Is("자리 유지: 쓰는 동안 마우스가 멀리 가도 그대로",view()==looks&&lens.Corner==eye);
+      Native.Carried.Clear();h.Swap_();bool same=view()==looks&&lens.Corner==eye;h.Tick();h.Tick();Is("자리 유지: 마우스로 바꾸는 순간부터 끝까지 화면이 움직이지 않는다",!b.Writing&&same&&view()==looks&&lens.Corner==eye,looks+" → "+view());
+      Is("자리 유지: 마우스를 보던 자리로 한 번 옮기고, 보이는 곳이 곧 눌리는 곳이다",Native.Carried.Count==1&&Control.MousePosition==lefty&&Of<Point?>(h,"held")==null&&hits(),Native.Carried.Count+"");
+      mouse(700,500);looks=view();h.Fresh_();Is("자리 유지: 지우고 새로 쓰기(Alt+D)도 보던 자리 그대로",b.Writing&&marks().Count==0&&view()==looks&&Of<Point?>(h,"held")==new Point(700,500));Hit(b,Keys.Z);
+      mouse(apart.X,apart.Y);Native.Refuse=true;h.Swap_();h.Tick();Is("자리 유지: 옮기지 못하면 마우스를 따라간다",!b.Writing&&Of<Point?>(h,"held")==null&&hits());Native.Refuse=false;
+      mouse(lefty.X,lefty.Y);h.Swap_();looks=view();Native.Carried.Clear();Control.MousePosition=new Point(2400,300);h.Tick();h.Swap_();h.Tick();Is("자리 유지: 다른 모니터의 마우스는 데려오지 않고 화면만 그대로 둔다",Native.Carried.Count==0&&!b.Writing&&view()==looks,looks+" → "+view());mouse(900,500);Is("자리 유지: 돌아오면 마우스를 따라간다",view()!=looks&&hits());
       Press(b,"larger");Is("쉬는 확대: 단추로 더 키워도 쓰기로 돌아가지 않는다",b.Level=="3.0×"&&!b.Writing&&hits(),b.Level);Press(b,"smaller");Press(b,"smaller");Is("쉬는 확대: 줄이기도 된다",b.Level=="2.0×"&&!b.Writing);
       mouse(900,500);Is("쉬는 확대: 그냥 휠은 쓰던 프로그램으로 간다",!h.Roll(120,Keys.None)&&!h.Roll(120,Keys.Control)&&b.Level=="2.0×");Is("쉬는 확대: Ctrl + Alt + 휠은 배율만 바꾼다",h.Roll(120,Keys.Control|Keys.Alt)&&h.Roll(120,Keys.Control|Keys.Alt)&&h.Roll(-120,Keys.Control|Keys.Alt)&&b.Level=="2.1×"&&!b.Writing&&hits(),b.Level);
       Control.MousePosition=new Point(2400,300);h.Tick();Is("쉬는 확대: 다른 모니터의 휠은 건드리지 않는다",!h.Roll(120,Keys.Control|Keys.Alt)&&b.Level=="2.1×"&&lens.Visible);mouse(900,500);
