@@ -41,7 +41,7 @@ try{
   check('확대가 매번 켜진다',!/^FAIL/m.test(drive.text));
   // 프레임: 시각, 왼 · 오른 · 아래 · 위 띠의 폭, 가운데 색 둘, 표의 자리, 필기의 자리, 밝은 넓이(pt²), 오른쪽 한 점의 색 둘
   const frames=readFileSync(join(out,'frames.csv'),'utf8').split('\n').map(l=>l.split(',').map(Number)),radius=Number(drive.text.match(/RADIUS ([\d.]+)/)[1]);
-  const size=execFileSync('osascript',['-l','JavaScript','-e','ObjC.import("AppKit");const s=$.NSScreen.mainScreen.frame.size;s.width+" "+s.height'],{encoding:'utf8'}).split(' ').map(Number);
+  const size=execFileSync('osascript',['-l','JavaScript','-e','ObjC.import("AppKit");const s=$.NSScreen.screens.objectAtIndex(0).frame.size;s.width+" "+s.height'],{encoding:'utf8'}).split(' ').map(Number);
   const page=[size[0]/2-30,Math.round(size[1]*0.28)],apart=60;let total=0,torn=0,slowest=1e9,drift=0,late=0,pairs=0,off=0,rests=0,hole=1,rings=0;
   console.log('상태     배율  움직임  프레임  띠  가장 넓은 띠(왼/오/아/위)  갱신/초  필기 어긋남  멈춘 자리   CPU');
   for(const line of readFileSync(join(out,'marks.csv'),'utf8').split('\n')){

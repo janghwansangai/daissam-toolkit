@@ -15,7 +15,7 @@ namespace System.Drawing {
   public class Res:IDisposable{public bool Dead;public virtual void Dispose(){Dead=true;}public void Alive(){if(Dead)throw new Gone(GetType().Name);}}
   public class Image:Res{}
   public class Bitmap:Image{
-    public static int Live=0,FailNext=0;int w,h;
+    public static int Live=0,FailNext=0;public List<string> Drawn=new List<string>();int w,h;
     public Bitmap(int w,int h){if(w<1||h<1)throw new ArgumentException("크기 "+w+"x"+h);if(FailNext>0&&--FailNext==0)throw new OutOfMemoryException();this.w=w;this.h=h;Live++;}
     public Bitmap(int w,int h,Imaging.PixelFormat f):this(w,h){}
     public Bitmap(int w,int h,int stride,Imaging.PixelFormat f,IntPtr bits):this(w,h){if(stride!=w*4||bits==IntPtr.Zero)throw new ArgumentException();}
@@ -28,8 +28,8 @@ namespace System.Drawing {
     public override void Dispose(){if(!Dead)Live--;base.Dispose();}
   }
   public enum RotateFlipType{RotateNoneFlipX,Rotate270FlipNone,Rotate180FlipNone,Rotate90FlipNone}
-  public class Brush:Res{} public class SolidBrush:Brush{public Color C;public SolidBrush(Color c){C=c;}}
-  public class Pen:Res{public Color C;public float W;public Pen(Color c,float w){C=c;W=w;}public LineCap StartCap,EndCap;public LineJoin LineJoin;public DashStyle DashStyle;}
+  public class Brush:Res{} public class TextureBrush:Brush{public Bitmap Skin;public TextureBrush(Bitmap b){b.Alive();Skin=b;}} public class SolidBrush:Brush{public Color C;public SolidBrush(Color c){C=c;}}
+  public class Pen:Res{public Color C;public float W;public Pen(Color c,float w){C=c;W=w;}public LineCap StartCap,EndCap;public LineJoin LineJoin;public DashStyle DashStyle;float[] dash;public float[] DashPattern{get{return dash;}set{Alive();if(value.Length==0||value.Any(v=>!(v>0)))throw new ArgumentException("끊는 길이");dash=value;}}}
   public enum FontStyle{Regular=0,Bold=1} public enum GraphicsUnit{Pixel,Point}
   public class FontFamily{}
   public class Font:Res{public float Size;public Font(string n,float s,FontStyle st=FontStyle.Regular,GraphicsUnit u=GraphicsUnit.Point){Size=s;}public FontFamily FontFamily=new FontFamily();public float GetHeight(Graphics g){Alive();return Size*1.3f;}}
@@ -38,7 +38,22 @@ namespace System.Drawing {
   public class Graphics:Res{
     public static List<string> Log=new List<string>();public static int BigDraws=0;
     public Text.TextRenderingHint TextRenderingHint;public InterpolationMode InterpolationMode;public SmoothingMode SmoothingMode;public PixelOffsetMode PixelOffsetMode;public CompositingMode CompositingMode;
-    public static Graphics FromImage(Image i){i.Alive();return new Graphics();}
+    // 켜 두면 그린 것을 그림(Bitmap.Drawn)에 SVG 로 적는다. 윈도우를 켜 볼 수 없는 곳에서 모습을 눈으로 보려고 쓴다.
+    public static bool Keep=false;static int cuts=0;Bitmap to;float[] at={1,0,0,1,0,0};
+    public static Graphics FromImage(Image i){i.Alive();return new Graphics{to=i as Bitmap};}
+    static string N(float v){return v.ToString("0.###",CultureInfo.InvariantCulture);} static string Hue(Color c){return "rgb("+c.R+","+c.G+","+c.B+")";}
+    string Where{get{return " transform='matrix("+string.Join(" ",at.Select(N))+")'";}}
+    void Put(string shape,Brush b,Pen p){
+      if(!Keep||to==null)return;string look="";TextureBrush skin=b as TextureBrush;
+      if(skin!=null){cuts++;to.Drawn.Add("<clipPath id='cut"+cuts+"'>"+shape+Where+"/></clipPath><g clip-path='url(#cut"+cuts+")'>"+string.Join("",skin.Skin.Drawn)+"</g>");return;}
+      SolidBrush flat=b as SolidBrush;look=flat==null?" fill='none'":" fill='"+Hue(flat.C)+"' fill-opacity='"+N(flat.C.A/255f)+"'";
+      if(p!=null)look+=" stroke='"+Hue(p.C)+"' stroke-opacity='"+N(p.C.A/255f)+"' stroke-width='"+N(p.W)+"' stroke-linecap='"+(p.StartCap==LineCap.Round?"round":"butt")+"' stroke-linejoin='"+(p.LineJoin==LineJoin.Round?"round":"miter")+"'"+(p.DashPattern==null?"":" stroke-dasharray='"+string.Join(" ",p.DashPattern.Select(v=>N(v*p.W)))+"'");
+      to.Drawn.Add(shape+look+Where+"/>");
+    }
+    static string Rect(RectangleF r){return "<rect x='"+N(r.X)+"' y='"+N(r.Y)+"' width='"+N(r.Width)+"' height='"+N(r.Height)+"'";} static string Oval(RectangleF r){return "<ellipse cx='"+N(r.X+r.Width/2)+"' cy='"+N(r.Y+r.Height/2)+"' rx='"+N(r.Width/2)+"' ry='"+N(r.Height/2)+"'";}
+    static string Way(PointF[] q,bool shut){return "<path d='M"+string.Join("L",q.Select(a=>N(a.X)+" "+N(a.Y)))+(shut?"Z":"")+"'";}
+    void Turn(float a,float b,float c,float d,float e,float f){float[] m=at;at=new float[]{a*m[0]+b*m[2],a*m[1]+b*m[3],c*m[0]+d*m[2],c*m[1]+d*m[3],e*m[0]+f*m[2]+m[4],e*m[1]+f*m[3]+m[5]};}
+    public void MultiplyTransform(Matrix m){m.Alive();Turn(m.M[0],m.M[1],m.M[2],m.M[3],m.M[4],m.M[5]);}
     void Say(string s){if(Log.Count<20000)Log.Add(s);}
     static void Fine(params float[] v){foreach(float f in v)if(float.IsNaN(f)||float.IsInfinity(f))throw new ArgumentException("좌표가 수가 아님");}
     void Big(){if(InterpolationMode==InterpolationMode.HighQualityBicubic)BigDraws++;}
@@ -46,34 +61,36 @@ namespace System.Drawing {
     public void DrawImage(Image i,RectangleF r){i.Alive();Fine(r.X,r.Y,r.Width,r.Height);Say("tile "+r);}
     public void DrawImage(Image i,int x,int y,int w,int h){i.Alive();}
     public void DrawImage(Image i,Rectangle r,int x,int y,int w,int h,GraphicsUnit u){i.Alive();Say("paper "+r);}
-    public void DrawLines(Pen p,PointF[] q){p.Alive();if(q.Length<2)throw new ArgumentException();foreach(PointF a in q)Fine(a.X,a.Y);Say("lines "+q.Length);}
-    public void DrawLine(Pen p,PointF a,PointF b){p.Alive();Fine(a.X,a.Y,b.X,b.Y);Say("line");} public void DrawLine(Pen p,float a,float b,float c,float d){p.Alive();}
+    public void DrawLines(Pen p,PointF[] q){p.Alive();if(q.Length<2)throw new ArgumentException();foreach(PointF a in q)Fine(a.X,a.Y);Say("lines "+q.Length);if(Keep)Put(Way(q,false),null,p);}
+    public void DrawLine(Pen p,PointF a,PointF b){p.Alive();Fine(a.X,a.Y,b.X,b.Y);Say("line");if(Keep)Put(Way(new[]{a,b},false),null,p);} public void DrawLine(Pen p,float a,float b,float c,float d){p.Alive();Fine(a,b,c,d);if(Keep)Put(Way(new[]{new PointF(a,b),new PointF(c,d)},false),null,p);}
     public void DrawEllipse(Pen p,RectangleF r){p.Alive();Fine(r.X,r.Y,r.Width,r.Height);Say("ellipse "+r);} public void DrawEllipse(Pen p,Rectangle r){p.Alive();}
-    public void DrawRectangle(Pen p,float a,float b,float c,float d){p.Alive();Fine(a,b,c,d);Say("rect "+a+","+b+","+c+","+d);} public void DrawRectangle(Pen p,Rectangle r){p.Alive();}
-    public void FillRectangle(Brush b,Rectangle r){b.Alive();} public void FillRectangle(Brush b,RectangleF r){b.Alive();} public void FillRectangle(Brush b,float x,float y,float w,float h){b.Alive();}
-    public void FillEllipse(Brush b,Rectangle r){b.Alive();Say("rub "+r);}
-    public void FillPolygon(Brush b,PointF[] q){b.Alive();foreach(PointF a in q)Fine(a.X,a.Y);Say("head "+q[0]);}
-    public void DrawPolygon(Pen p,PointF[] q){p.Alive();if(q.Length<3)throw new ArgumentException();foreach(PointF a in q)Fine(a.X,a.Y);Say("polygon "+q.Length);} public void DrawBezier(Pen p,float a,float b,float c,float d,float e,float f,float g,float h){p.Alive();Fine(a,b,c,d,e,f,g,h);Say("bezier");}
-    public void FillPath(Brush b,GraphicsPath p){b.Alive();p.Alive();} public void DrawPath(Pen b,GraphicsPath p){b.Alive();p.Alive();Say("path");}
-    public void DrawString(string s,Font f,Brush b,RectangleF r,StringFormat q=null){f.Alive();b.Alive();if(q!=null)q.Alive();Say("text "+s);}
+    public void DrawRectangle(Pen p,float a,float b,float c,float d){p.Alive();Fine(a,b,c,d);Say("rect "+a+","+b+","+c+","+d);if(Keep)Put(Rect(new RectangleF(a,b,c,d)),null,p);} public void DrawRectangle(Pen p,Rectangle r){p.Alive();}
+    public void FillRectangle(Brush b,Rectangle r){b.Alive();} public void FillRectangle(Brush b,RectangleF r){b.Alive();Fine(r.X,r.Y,r.Width,r.Height);if(Keep)Put(Rect(r),b,null);} public void FillRectangle(Brush b,float x,float y,float w,float h){b.Alive();}
+    public void FillEllipse(Brush b,Rectangle r){b.Alive();Say("rub "+r);if(Keep)Put(Oval(r),b,null);}
+    public void FillPolygon(Brush b,PointF[] q){b.Alive();foreach(PointF a in q)Fine(a.X,a.Y);Say("head "+q[0]);if(Keep)Put(Way(q,true),b,null);}
+    public void DrawPolygon(Pen p,PointF[] q){p.Alive();if(q.Length<3)throw new ArgumentException();foreach(PointF a in q)Fine(a.X,a.Y);Say("polygon "+q.Length);if(Keep)Put(Way(q,true),null,p);} public void DrawBezier(Pen p,float a,float b,float c,float d,float e,float f,float g,float h){p.Alive();Fine(a,b,c,d,e,f,g,h);Say("bezier");}
+    public void FillPath(Brush b,GraphicsPath p){b.Alive();p.Alive();TextureBrush skin=b as TextureBrush;if(skin!=null)skin.Skin.Alive();if(Keep)Put("<path d='"+p.D+"'",b,null);} public void DrawPath(Pen b,GraphicsPath p){b.Alive();p.Alive();Say("path");if(Keep)Put("<path d='"+p.D+"'",null,b);}
+    public void DrawString(string s,Font f,Brush b,RectangleF r,StringFormat q=null){f.Alive();b.Alive();if(q!=null)q.Alive();Say("text "+s);if(Keep&&to!=null)to.Drawn.Add("<text x='"+N(r.X+r.Width/2)+"' y='"+N(r.Y+r.Height/2)+"' text-anchor='middle' dominant-baseline='central' font-size='"+N(f.Size)+"' font-weight='700' fill='"+Hue(((SolidBrush)b).C)+"' fill-opacity='"+N(((SolidBrush)b).C.A/255f)+"'"+Where+">"+s+"</text>");}
     public void DrawString(string s,Font f,Brush b,float x,float y){f.Alive();b.Alive();Say("text "+s);}
     public SizeF MeasureString(string s,Font f,int w,StringFormat q){f.Alive();return new SizeF(s.Length*f.Size*.6f,f.Size*1.3f);} public SizeF MeasureString(string s,Font f){return MeasureString(s,f,0,null);}
-    public void Clear(Color c){} public void SetClip(Rectangle r){} public void ResetClip(){}
-    public GraphicsState Save(){return new GraphicsState();} public void Restore(GraphicsState s){} public void ScaleTransform(float x,float y){} public void FillEllipse(Brush b,RectangleF r){b.Alive();Fine(r.X,r.Y,r.Width,r.Height);} public void TranslateTransform(float x,float y){} public void RotateTransform(float a){}
+    public void Clear(Color c){if(to!=null)to.Drawn.Clear();} public void SetClip(Rectangle r){} public void ResetClip(){}
+    public GraphicsState Save(){return new GraphicsState{M=at};} public void Restore(GraphicsState s){at=s.M;} public void ScaleTransform(float x,float y){Turn(x,0,0,y,0,0);} public void FillEllipse(Brush b,RectangleF r){b.Alive();Fine(r.X,r.Y,r.Width,r.Height);if(Keep)Put(Oval(r),b,null);} public void TranslateTransform(float x,float y){Turn(1,0,0,1,x,y);} public void RotateTransform(float a){float c=(float)Math.Cos(a*Math.PI/180),n=(float)Math.Sin(a*Math.PI/180);Turn(c,n,-n,c,0,0);}
   }
 }
 namespace System.Drawing.Text{public enum TextRenderingHint{SystemDefault,AntiAliasGridFit}}
 namespace System.Drawing.Imaging{public enum PixelFormat{None,Format32bppPArgb,Format1bppIndexed}}
 namespace System.Drawing.Drawing2D{
   public enum InterpolationMode{Default,HighQualityBicubic,NearestNeighbor} public enum SmoothingMode{None,AntiAlias} public enum PixelOffsetMode{Default,Half} public enum CompositingMode{SourceOver,SourceCopy}
-  public enum LineCap{Flat,Round} public enum LineJoin{Miter,Round} public enum DashStyle{Solid,Dash} public class GraphicsState{}
-  public class GraphicsPath:Res{public void AddLine(PointF a,PointF b){}public void AddLine(float a,float b,float c,float d){}public void AddBezier(PointF a,PointF b,PointF c,PointF d){}public void AddBezier(float a,float b,float c,float d,float e,float f,float g,float h){}public void AddBeziers(PointF[] q){Alive();if(q.Length<4||(q.Length-1)%3!=0)throw new ArgumentException("베지에 점의 수 "+q.Length);foreach(PointF a in q)if(float.IsNaN(a.X+a.Y)||float.IsInfinity(a.X+a.Y))throw new ArgumentException();}public void CloseFigure(){}public void AddString(string s,FontFamily f,int st,float size,PointF at,StringFormat q){}}
+  public enum LineCap{Flat,Round} public enum LineJoin{Miter,Round} public enum DashStyle{Solid,Dash} public class GraphicsState{public float[] M;} public class Matrix:Res{public float[] M;public Matrix(params float[] m){if(m.Length!=6)throw new ArgumentException();M=m;}}
+  public class GraphicsPath:Res{
+    public string D="";static string N(float v){return " "+v.ToString("0.###",CultureInfo.InvariantCulture);}void To(PointF a){D+=(D.Length==0?"M":"L")+N(a.X)+N(a.Y);}
+    public void AddLine(PointF a,PointF b){if(Graphics.Keep){To(a);To(b);}}public void AddLine(float a,float b,float c,float d){AddLine(new PointF(a,b),new PointF(c,d));}public void AddBezier(PointF a,PointF b,PointF c,PointF d){if(Graphics.Keep){To(a);D+="C"+N(b.X)+N(b.Y)+N(c.X)+N(c.Y)+N(d.X)+N(d.Y);}}public void AddBezier(float a,float b,float c,float d,float e,float f,float g,float h){}public void AddBeziers(PointF[] q){Alive();if(q.Length<4||(q.Length-1)%3!=0)throw new ArgumentException("베지에 점의 수 "+q.Length);foreach(PointF a in q)if(float.IsNaN(a.X+a.Y)||float.IsInfinity(a.X+a.Y))throw new ArgumentException();if(Graphics.Keep)for(int i=0;i+3<q.Length;i+=3)AddBezier(q[i],q[i+1],q[i+2],q[i+3]);}public void CloseFigure(){if(Graphics.Keep)D+="Z";}public void AddString(string s,FontFamily f,int st,float size,PointF at,StringFormat q){}}
 }
 namespace System.Windows.Forms{
   [Flags]public enum MouseButtons{None=0,Left=1,Right=2} [Flags]public enum Keys{None=0,Back=8,Enter=13,Escape=27,Space=32,Delete=46,D0=48,D1,D2,D3,A=65,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,D4=52,D5,D6,ProcessKey=229,Shift=65536,Control=131072,Alt=0x40000}
   public class MouseEventArgs:EventArgs{public MouseButtons Button;public int Clicks=1,Delta;public Point Location;public int X{get{return Location.X;}}public int Y{get{return Location.Y;}}public MouseEventArgs(MouseButtons b,Point p){Button=b;Location=p;}}
   public class KeyEventArgs:EventArgs{public Keys KeyCode;public bool Handled,SuppressKeyPress,Alt,Control,Shift;public KeyEventArgs(Keys k){KeyCode=k;}}
-  public delegate void KeyEventHandler(object s,KeyEventArgs e); public class PaintEventArgs:EventArgs{public Graphics Graphics=new Graphics();public Rectangle ClipRectangle;} public class FormClosedEventArgs:EventArgs{} public class FormClosingEventArgs:EventArgs{public bool Cancel;}
+  public delegate void KeyEventHandler(object s,KeyEventArgs e); public class PaintEventArgs:EventArgs{public Graphics Graphics=new Graphics();public Rectangle ClipRectangle;} public class FormClosedEventArgs:EventArgs{} public class FormClosingEventArgs:EventArgs{public bool Cancel;public CloseReason CloseReason=CloseReason.UserClosing;} public enum CloseReason{None,WindowsShutDown,UserClosing=3,FormOwnerClosing=5}
   public struct Message{public int Msg;public IntPtr Result,WParam,LParam;} public class Cursor{public static Point Position{get{return Control.MousePosition;}}} public static class Cursors{public static Cursor Cross=new Cursor();}
   public enum FormBorderStyle{None} public enum FormStartPosition{Manual} public enum BorderStyle{None} public enum RichTextBoxScrollBars{None} public enum DialogResult{OK,Cancel}
   public class CreateParams{public int ExStyle;}
@@ -99,7 +116,9 @@ namespace System.Windows.Forms{
     public static Dictionary<IntPtr,Form> All=new Dictionary<IntPtr,Form>();
     public static void Together(Form f,IntPtr after){List<IntPtr> z=BrowserSheriff.Native.Z;Form root=f;while(root.Owner!=null)root=root.Owner;Func<IntPtr,Form> top=h=>{Form g;if(!All.TryGetValue(h,out g))return null;while(g.Owner!=null)g=g.Owner;return g;};
       List<IntPtr> group=z.Where(h=>top(h)==root&&h!=root.Handle).ToList();group.Add(root.Handle);foreach(IntPtr h in group)z.Remove(h);z.InsertRange(after==new IntPtr(-1)||!z.Contains(after)?0:z.IndexOf(after)+1,group);}
-    public void Close(){if(IsDisposed)return;FormClosingEventArgs e=new FormClosingEventArgs();OnFormClosing(e);if(e.Cancel)return;OnFormClosed(new FormClosedEventArgs());Visible=false;BrowserSheriff.Native.Z.Remove(Handle);IsDisposed=true;}
+    void Kids(){foreach(Form f in All.Values.Where(f=>f.Owner==this&&!f.IsDisposed).ToArray()){f.IsDisposed=true;f.Visible=false;f.OnFormClosed(new FormClosedEventArgs());BrowserSheriff.Native.Z.Remove(f.Handle);}}
+    public override void Dispose(){Kids();base.Dispose();} public bool Quit_(CloseReason why){FormClosingEventArgs e=new FormClosingEventArgs{CloseReason=why};OnFormClosing(e);return !e.Cancel;}
+    public void Close(){if(IsDisposed)return;FormClosingEventArgs e=new FormClosingEventArgs();OnFormClosing(e);if(e.Cancel)return;Kids();OnFormClosed(new FormClosedEventArgs());Visible=false;BrowserSheriff.Native.Z.Remove(Handle);IsDisposed=true;}
     protected virtual void OnFormClosing(FormClosingEventArgs e){} // 배율이 다른 모니터로 가면(WM_DPICHANGED) 진짜 윈폼은 창을 새 배율로 키운다. 걸러 내지 않으면 여기서도 커진다.
     protected virtual void WndProc(ref Message m){if(m.Msg==0x02E0)Bounds=new Rectangle(Left,Top,Width*3/2,Height*3/2);} public void Dpi_(){Message m=new Message{Msg=0x02E0};WndProc(ref m);} protected virtual void OnPaintBackground(PaintEventArgs e){} protected virtual bool ShowWithoutActivation{get{return false;}}
     protected virtual void OnPaint(PaintEventArgs e){} protected virtual void OnMouseEnter(EventArgs e){} protected virtual void OnMouseLeave(EventArgs e){} protected virtual void OnMouseDown(MouseEventArgs e){} protected virtual void OnMouseMove(MouseEventArgs e){} protected virtual void OnMouseUp(MouseEventArgs e){} protected virtual void OnMouseWheel(MouseEventArgs e){} protected virtual void OnKeyDown(KeyEventArgs e){} protected virtual void OnKeyUp(KeyEventArgs e){} protected virtual bool ProcessCmdKey(ref Message m,Keys k){return false;} protected virtual void OnFormClosed(FormClosedEventArgs e){} protected virtual CreateParams CreateParams{get{return new CreateParams();}}
@@ -148,7 +167,7 @@ namespace BrowserSheriff {
     public static IntPtr CallNextHookEx(IntPtr h,int code,IntPtr message,IntPtr data){return IntPtr.Zero;} public static IntPtr GetModuleHandle(string n){return IntPtr.Zero;} public static bool EscDown=false;public static short GetAsyncKeyState(int key){if(key==0x1B)return EscDown?(short)-32768:(short)0;return (Control.ModifierKeys&(key==0x11?Keys.Control:key==0x12?Keys.Alt:Keys.Shift))!=0?(short)-32768:(short)0;}
     // 전역 글쇠. 다른 프로그램이 이미 가진 것(Owned)은 거절한다. 두 번 걸거나 없는 것을 풀면 잘못이다.
     public static Dictionary<int,uint> Hot=new Dictionary<int,uint>();public static HashSet<uint> Owned=new HashSet<uint>();public static int HotCalls=0;public static List<uint> Sent=new List<uint>();
-    public static bool RegisterHotKey(IntPtr w,int id,uint mods,uint key){HotCalls++;if(Hot.ContainsKey(id))throw new Exception("글쇠를 두 번 걸었다");if(mods!=0x4001)throw new Exception("Alt 하나가 아니다");if(Owned.Contains(key))return false;Hot[id]=key;return true;}
+    public static bool RegisterHotKey(IntPtr w,int id,uint mods,uint key){HotCalls++;if(Hot.ContainsKey(id))throw new Exception("글쇠를 두 번 걸었다");if(mods!=(key==0x1Bu?0x4000u:0x4001u))throw new Exception("Alt 하나가 아니다");if(Owned.Contains(key))return false;Hot[id]=key;return true;}
     public static bool UnregisterHotKey(IntPtr w,int id){HotCalls++;if(!Hot.Remove(id))throw new Exception("없는 글쇠를 풀었다");return true;}
     public static void keybd_event(byte key,byte scan,uint flags,UIntPtr extra){Sent.Add(key|flags<<8);}
     public static bool SetWindowPos(IntPtr w,IntPtr after,int x,int y,int a,int b,uint f){if((f&0x10)==0)throw new Exception("창을 활성화한다");Moves++;if(Stubborn)return false;Form f_;if((f&0x200)==0&&Form.All.TryGetValue(w,out f_)&&(f_.Owner!=null||Form.All.Values.Any(o=>o.Owner==f_&&!o.IsDisposed))){Form.Together(f_,after);return true;}Z.Remove(w);if(after==new IntPtr(-1))Z.Insert(0,w);else Z.Insert(Z.IndexOf(after)+1,w);return true;}
@@ -164,16 +183,18 @@ namespace BrowserSheriff {
   sealed class Presenter{
     public const string ShotsName="캡처이미지";public static string Saved="";public static string SavePin(Image i,string prefix="다있쌤-핀-"){i.Alive();Saved=prefix;return "a.png";}
     public static string Box;public static int Grabs=0,GrabFails=0;public static Bitmap Grab(Rectangle r,IntPtr without){Grabs++;if(GrabFails>0){GrabFails--;throw new InvalidOperationException("찍지 못함");}return new Bitmap(r.Width,r.Height);}
-    public string Told="";public void Tell(string t){Told=t;}public Form snipper;public bool snipping=false,viewDirty=false;public static float Dots=1;static float ScaleOf(Point p){return Dots;}
-    public Form help=new Form();public Presenter(){IntPtr made=help.Handle;} public void Swap_(){SwapBoard();Control.Pump();}
+    public string Told="";public void Tell(string t){Told=t;}public Form snipper;public bool snipping=false,viewDirty=false;public static float Dots=1;public static float ScaleOf(Point p){return Dots;}
+    public Form help=new Form();public Presenter(){IntPtr made=help.Handle;} public void Swap_(){SwapBoard();Control.Pump();} public void Out_(){ZoomOut();Control.Pump();}
     /*HOST*/
     /*ZOOM*/
     public bool quiet=false,active=false,initialized=false,focus=false,drawnFocus=false;public int hooks=0;long zoomedAt=0;int focusRadius=170,ringSpan=104,lastX,lastY,drawnRadius=-1;string trayText="",ringHex="";double focusDim=.5;
-    System.Windows.Forms.Timer timer;public Tray tray=new Tray();IntPtr[] lensLeave=new IntPtr[0];Dictionary<string,Label_> combos=new Dictionary<string,Label_>{{"focus",new Label_()},{"board",new Label_{Label="Ctrl+Alt+W",Key=0x57}},{"snip",new Label_()},{"clip",new Label_()},{"clear",new Label_()},{"unlock",new Label_()}};
+    System.Windows.Forms.Timer timer;public Tray tray=new Tray();IntPtr[] lensLeave=new IntPtr[0];Dictionary<string,Label_> combos=new Dictionary<string,Label_>{{"focus",new Label_()},{"present",new Label_()},{"board",new Label_{Label="Ctrl+Alt+W",Key=0x57}},{"snip",new Label_()},{"clip",new Label_()},{"clear",new Label_()},{"unlock",new Label_()}};
     bool StartHooks(){hooks++;return true;} void StopHooks(){hooks=0;} void KeepLenses(){} static Color Colour(string s){return Color.Red;} void SetFocusMode(bool on){focus=on;}
     public void Tick(){UpdateView();} public void Ago(int ms){zoomedAt-=ms;} public void Present(){if(quiet)Promote();else{StartQuiet();Promote();}} public void Whirl(short d){Wheel(d,false);} public void Escape(){EscapeKey();}
     public List<PinForm> pins=new List<PinForm>();public SpotlightWindow spot;public PointerWindow pointer;public CameraForm cameraView;public BadgeForm badge;public Dictionary<string,ZoomLens> lenses=new Dictionary<string,ZoomLens>();
-    public void PlacePins(){foreach(PinForm pin in pins)pin.Place();}public void Forget(PinForm p){pins.Remove(p);}public void ClearPins(){}public void PublishState(){SyncWheelHook();}
+    public void PlacePins(){foreach(PinForm pin in pins)pin.Place();}public void Forget(PinForm p){pins.Remove(p);}public int Cleared=0;public void ClearPins(){Cleared++;}public void PublishState(){SyncWheelHook();SyncOut();if(bar!=null)bar.Stir();}
+    // 크롬 쪽 도우미. Browser 가 거짓이면 듣는 곳이 없다.
+    public bool Browser=false;public List<string> Heard=new List<string>();bool BrowserSay(string what){if(Browser)Heard.Add(what);return Browser;} void Start(){if(!active||quiet)Present();}
     IntPtr wheelHook=IntPtr.Zero;Native.Hook wheelCallback;
     // 마우스 자리에서 휠을 굴린다. 우리가 삼켰으면 참, 쓰던 프로그램으로 넘겼으면 거짓.
     public bool Roll(int delta,Keys held){
@@ -182,7 +203,7 @@ namespace BrowserSheriff {
       finally{Marshal.FreeHGlobal(at);Control.ModifierKeys=Keys.None;Control.Pump();}
     }
     // 발표 중의 글쇠. 실제 훅 콜백에 넣는다. 삼켰으면 참.
-    IntPtr keyHook=IntPtr.Zero;void Dispatch(Action a){a();} void ToggleFocus(){} void BeginSnip(){} void PinClipboard(){} void ThroughPins(){}
+    IntPtr keyHook=IntPtr.Zero;void Dispatch(Action a){a();} void ToggleFocus(){} public List<string> Did=new List<string>();void BeginSnip(){Did.Add("snip");} void BeginSnip(bool save){Did.Add(save?"snip-save":"snip");} void PinClipboard(){Did.Add("clip");} void ThroughPins(){Did.Add("through");}
     public bool Tap_(Keys k,bool down){IntPtr at=Marshal.AllocHGlobal(4);try{Marshal.WriteInt32(at,(int)k);return KeyHook(0,new IntPtr(down?0x100:0x101),at)!=IntPtr.Zero;}finally{Marshal.FreeHGlobal(at);Control.Pump();}}
     /*WHEEL*/
     /*ORDER*/

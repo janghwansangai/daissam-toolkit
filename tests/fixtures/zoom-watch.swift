@@ -5,7 +5,7 @@ import AppKit
 import ScreenCaptureKit
 setvbuf(stdout,nil,_IOLBF,0)
 let folder=CommandLine.arguments[1], app=NSApplication.shared; app.setActivationPolicy(.accessory)
-let screen=NSScreen.main!, size=screen.frame.size
+let screen=NSScreen.screens[0], size=screen.frame.size
 let panel=NSPanel(contentRect:screen.frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
 panel.level = .popUpMenu; panel.ignoresMouseEvents=true; panel.hidesOnDeactivate=false; panel.isOpaque=true; panel.hasShadow=false; panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]
 final class Pattern: NSView {

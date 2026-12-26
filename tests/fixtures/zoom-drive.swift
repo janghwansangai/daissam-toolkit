@@ -1,7 +1,7 @@
 // 확대한 채 마우스를 옮긴다(zoom-follow.e2e.mjs 가 앱 코드와 pin-ink.swift 의 앞머리 뒤에 붙여 컴파일한다).
 // 마우스는 가짜(TestMouse)라 사용자의 마우스를 건드리지 않는다. 구간마다 marks.csv 에 한 줄: 상태,배율,움직임,시작,끝,CPU,멈춘 자리
 setvbuf(stdout,nil,_IOLBF,0)
-let folder=CommandLine.arguments[1], full=NSScreen.main!.frame
+let folder=CommandLine.arguments[1], full=NSScreen.screens[0].frame
 func cpu()->Double { var u=rusage(); getrusage(RUSAGE_SELF,&u); return Double(u.ru_utime.tv_sec+u.ru_stime.tv_sec)+Double(u.ru_utime.tv_usec+u.ru_stime.tv_usec)/1e6 }
 func tick()->Double { CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())) }
 guard CGPreflightScreenCaptureAccess() else { print("SKIP 화면 기록 권한이 없다"); exit(0) }

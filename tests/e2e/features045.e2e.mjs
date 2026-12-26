@@ -236,7 +236,7 @@ const tipText = async () => {
 const mac = process.platform === 'darwin', keyed = letter => (mac ? '⌃⌥' : 'Ctrl+Alt+') + letter;
 const tipAt = async (at, seps) => { await mouse(web, 'mouseMoved', low.vw - 22, dockY(low, dock.btn, at, seps)); await sleep(150); return tipText(); };
 const said = []; for (const [at, seps] of [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0], [5, 0], [6, 0], [7, 1], [8, 1], [9, 2], [10 + far, 2]]) said.push(await tipAt(at, seps));
-ok('(세로 도크) 설명마다 이 컴퓨터의 단축키가 붙는다 · 정하지 않은 것은 설명만', JSON.stringify(said) === JSON.stringify(['발표 시작 ' + keyed('P'), '발표 종료 ' + keyed('P') + ' · Esc', '집중 모드 켜기 · 끄기 ' + keyed('F'), '화면에 판서하기 켜기 · 끄기 ' + keyed('W'), '화면 조각 잘라 붙이기 ' + keyed('S'), '핀 클릭 통과 켜기 · 끄기 ' + keyed('T'), '핀 모두 닫기 ' + keyed('D'), '선택 영역 캡처 · 캡처 탭 설정대로', '스크롤 캡처 · 캡처 탭 설정대로', '도크만 따로 띄우기', '프로필 설정']), said);
+ok('(세로 도크) 설명마다 이 컴퓨터의 단축키가 붙는다 · 정하지 않은 것은 설명만', JSON.stringify(said) === JSON.stringify(['발표 시작 ' + keyed('P'), '발표 종료 ' + keyed('P') + ' · Esc', '집중 모드 켜기 · 끄기 ' + keyed('F'), '화면에 판서하기 켜기 · 끄기 ' + keyed('W'), '화면 조각 잘라 붙이기 ' + keyed('S'), '핀 클릭 통과 켜기 · 끄기 ' + keyed('T'), '핀 모두 닫기 ' + keyed('D'), '선택 영역 캡처 · 캡처 탭 설정대로', '스크롤 캡처 · 캡처 탭 설정대로', '모니터 끝에 띄우기 · 다있쌤판서통합앱', '프로필 설정']), said);
 if (process.argv[2]) { await tipAt(3, 0); fs.writeFileSync(path.join(process.argv[2], 'tip.png'), Buffer.from((await web.cmd('Page.captureScreenshot', {format: 'png', clip: {x: low.vw - 420, y: low.top - 10, width: 420, height: 420, scale: 2}})).data, 'base64')); }
 await p.eval(`chrome.storage.sync.set({hotkeys:{mac:{focus:'ctrl+shift+G'},win:{focus:'ctrl+shift+G'}}})`); await sleep(400);
 const swapped = await tipAt(2, 0); ok('(세로 도크) 단축키를 바꾸면 설명도 곧바로 바뀐다', swapped === '집중 모드 켜기 · 끄기 ' + (mac ? '⌃⇧G' : 'Ctrl+Shift+G'), swapped);

@@ -613,10 +613,13 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
     var badgeWatch: Timer?
     // 클릭 통과 핀 위에서 휠로 투명도를 바꾸기 위한 이벤트 가로채기(통과 핀이 있을 때만 건다).
     var wheelTap: CFMachPort?
+    var outRef: EventHotKeyRef?, outWait: Timer?, outAt=0.0      // 펜을 내려놓은 채 확대해 둔 동안의 Esc
     var wheelSource: CFRunLoopSource?
     var pins:[PinWindow]=[]
     // 화면 판서. 끝낼 때 쓴 것을 되돌리기 꼴로 들고 있다가 다시 켜면 넘겨준다.
     var board: BoardWindow?
+    // 다있쌤판서통합앱(화면 끝의 필통). 판서가 없어도 떠 있다. browser 는 이 막대를 보고 있는 크롬 쪽 도우미
+    var box: BoardBox?, browser: pid_t=0
     // 판서를 끝냈거나 다른 모니터로 옮기면서 그 화면에 두고 온 것
     var boardLeft:[BoardStay]=[]
     // 확대한 채 판서하는 동안 화면을 붙들어 두는 자리
@@ -662,11 +665,14 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
         }
         let pinItem=NSMenuItem(title:"화면 조각 핀",action:nil,keyEquivalent:"");pinItem.submenu=pinMenu;menu.insertItem(pinItem,at:3)
         let boardItem=NSMenuItem(title:"화면에 판서하기 켜기 · 끄기",action:#selector(boardAction),keyEquivalent:"");boardItem.target=self;menu.insertItem(boardItem,at:3)
+        let boxItem=NSMenuItem(title:"다있쌤판서통합앱 띄우기 · 닫기",action:#selector(boxAction),keyEquivalent:"");boxItem.target=self;menu.insertItem(boxItem,at:3)
         status.menu=menu
         DistributedNotificationCenter.default().addObserver(self,selector:#selector(remoteCommand(_:)),
             name:Notification.Name("app.browsersheriff.presenter.command"),object:nil)
         DistributedNotificationCenter.default().addObserver(self,selector:#selector(recorderCommand(_:)),
             name:Notification.Name("app.browsersheriff.presenter.recorder"),object:nil)
+        DistributedNotificationCenter.default().addObserver(self,selector:#selector(browserHere(_:)),
+            name:Notification.Name("app.browsersheriff.suite.here"),object:nil)
         NotificationCenter.default.addObserver(self,selector:#selector(displayChanged),name:NSApplication.didChangeScreenParametersNotification,object:nil)
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(stopAction),name:NSWorkspace.willSleepNotification,object:nil)
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(stopAction),name:NSWorkspace.sessionDidResignActiveNotification,object:nil)
@@ -846,6 +852,9 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
             if type == .keyDown && event.getIntegerValueField(.keyboardEventKeycode)==53 {
                 // 핀을 고른 상태의 Esc 는 그 핀 하나만 닫는다. 여기서 삼켜 버리면 핀마다 닫을 길이 없다.
                 if NSApp.keyWindow is PinWindow { return Unmanaged.passUnretained(event) }
+                // 한 번에 한 걸음: 판서 → 확대 · 집중 → 발표. 꾹 누른 Esc 의 되풀이 신호로 끝까지 꺼지지 않게 한다.
+                if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return nil }
+                if app.board?.writing == true { DispatchQueue.main.async { app.closeBoard() }; return nil }
                 if app.scale>1 || app.focus || !app.parked.isEmpty {
                     app.clearZooms()
                 } else {
@@ -868,6 +877,7 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
         // 확대한 채 쓰기 시작하면(grip) 화면을 붙들어 둔다. 펜을 따라 화면이 흐르면 글씨를 쓸 수 없다.
         if !(board?.writing == true && scale>1 && board?.stage==screen.frame) { held=nil }
         if quiet {
+            syncOut()
             // 원래 크기로 돌아온 채 잠시 지나면 화면 읽기를 끈다.
             if scale<=1, CFAbsoluteTimeGetCurrent()-zoomedAt>2 { stopAction(); return }
         } else {
@@ -1045,10 +1055,10 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
             .appendingPathComponent("BrowserSheriff/state.json")
     }
     func publishState(){
-        syncWheelTap()
+        syncWheelTap(); syncOut(); box?.face.needsDisplay=true
         guard let file=Presenter.stateFile else {return}
         try? FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
-        let payload:[String:Any]=["presenting":active && !quiet,"focus":focus,"pins":pins.count,"hotkeys":hotKeys.count,"through":pins.filter{$0.through}.count,"keys":Keys.text(combos),"boardKey":combos["board"]?.text ?? "","boardSwap":swapKey?.text ?? "","board":board?.writing == true,"badge":badge != nil,"camera":camera != nil,
+        let payload:[String:Any]=["presenting":active && !quiet,"focus":focus,"pins":pins.count,"hotkeys":hotKeys.count,"through":pins.filter{$0.through}.count,"keys":Keys.text(combos),"boardKey":combos["board"]?.text ?? "","boardSwap":swapKey?.text ?? "","board":board?.writing == true,"suite":box != nil,"badge":badge != nil,"camera":camera != nil,
                                   "snipTicket":lastSnip.ticket,"snipFile":lastSnip.file]
         try? JSONSerialization.data(withJSONObject:payload).write(to:file)
     }
@@ -1263,6 +1273,8 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
             Task { await beginSnip(save:true,ticket:ticket) }
         case "pin-clip": pinClipboard()
         case "board": boardAction()
+        case "suite": if box == nil { showBox(on:screenHere,6) } else { box?.greet(4) }
+        case "suite-off": closeBox()
         case "pins-clear": clearPins()
         case "pins-unlock": unlockPins()
         case "pins-through": throughPins()
@@ -1281,7 +1293,7 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
         for pin in pins { pin.layout() }
         // 판서하던 화면이 사라졌거나 크기가 바뀌면 자리가 어긋난다. 끝내되 쓴 것은 되살릴 수 있게 남긴다.
         if let now=board, !NSScreen.screens.contains(where:{ $0.frame==now.stage }) { closeBoard(); tell("디스플레이가 바뀌어 판서를 끝냈습니다 · 다시 켜서 ↶ 를 누르면 살아납니다") }
-        else { board?.kit?.place() }            // 모니터 수가 바뀌면 ‘다른 모니터’ 단추도 생기거나 사라진다
+        box?.place()            // 모니터 수가 바뀌면 ‘다른 모니터’ 단추도 생기거나 사라진다. 붙어 있던 모니터가 빠졌으면 남은 화면으로 온다
         // 모니터가 빠지면 그 화면에 있던 창이 갈 곳을 잃는다. 남은 화면으로 다시 데려온다.
         for panel in [badge as NSWindow?, camera as NSWindow?].compactMap({$0}) {
             if !NSScreen.screens.contains(where:{ $0.frame.intersects(panel.frame) }) {
@@ -1366,6 +1378,24 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
             }
         }
     }
+    // 펜을 내려놓은 채 확대해 둔 동안의 Esc(사용자 요청, 2026-12-26). 판서 창에는 글쇠가 오지 않으므로 이때만 Esc 를 빌려 원래 크기로 돌린다.
+    // 발표 중의 Esc 와 같은 차례다(확대부터). 원래 크기면 빌리지 않는다 — 글 입력 · 슬라이드 쇼의 Esc 는 쓰던 프로그램의 것이다.
+    func syncOut() {
+        guard Thread.isMainThread else { DispatchQueue.main.async{[weak self] in self?.syncOut()}; return }
+        let pinned=NSApp.keyWindow is PinWindow && !(NSApp.keyWindow is BoardWindow)       // 고른 핀의 Esc 는 그 핀을 닫는다
+        if active, quiet, scale>1, let board=board, !board.writing, snip==nil, !snipping, !pinned {
+            outWait?.invalidate(); outWait=nil
+            if outRef==nil { RegisterEventHotKey(53,0,EventHotKeyID(signature:OSType(0x42534846),id:8),GetApplicationEventTarget(),0,&outRef) }
+            return
+        }
+        guard let ref=outRef else { return }
+        // 누르고 있는 사이에 돌려주면 되풀이 신호가 뒤의 앱으로 들어간다.
+        if snip==nil, !snipping, BoardWindow.escHeld() || CFAbsoluteTimeGetCurrent()-outAt<BoardWindow.quietEnough {
+            if outWait==nil { let timer=Timer(timeInterval:0.05,repeats:true) { [weak self] _ in self?.syncOut() }; RunLoop.main.add(timer,forMode:.common); outWait=timer }
+            return
+        }
+        outWait?.invalidate(); outWait=nil; UnregisterEventHotKey(ref); outRef=nil
+    }
     // 사이드바가 보낸 단축키를 받아 둔다. 같은 값이면 등록을 흔들지 않는다.
     func setHotkeys(_ text: String) {
         let next=Keys.read(text)
@@ -1386,6 +1416,7 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
         // 한 키로 켜고 끈다. 발표 중에는 화면이 메뉴 막대를 덮으므로 이 길이 가장 빠르다.
         case 5: if active && !quiet { stopAction() } else { startAction() }
         case 6,7: boardSwitch()
+        case 8: outAt=CFAbsoluteTimeGetCurrent(); if board?.writing == false { boardZoom(1) }
         default: break
         }
     }
@@ -1418,10 +1449,69 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
     }
     func closeBoard(){
         guard let old=board else { return }
-        board=nil; syncSwap(); boardLeft.append(old.finish()); old.vanish(); held=nil; asked=false
+        board=nil; syncSwap(); boardLeft.append(old.finish()); old.vanish(); held=nil; asked=false; box?.refresh()
         if quiet { stopAction() } else { publishState(); updatePointer() }
     }
-    // 상자의 ‘다른 모니터’. 모니터가 셋 이상이면 차례로 돈다.
+    // MARK: 다있쌤판서통합앱
+    // 크롬의 ⧉ 나 판서를 켤 때 나타난다. seconds 는 펼친 채 보여 줄 시간(0 이면 쓰기 시작할 때까지).
+    func showBox(on screen: NSScreen?,_ seconds: Double) {
+        guard let screen=screen ?? NSScreen.main else { return }
+        let fresh=box == nil, now=box ?? BoardBox(host:self,on:screen)
+        box=now; now.home=Presenter.number(of:screen); now.greet(seconds)
+        // 크롬 쪽 도우미가 이미 듣고 있으면 여기 있다고 답한다. 그래야 선택 영역 캡처와 ‘닫혔다’ 를 보낼 곳을 안다.
+        if fresh { DistributedNotificationCenter.default().postNotificationName(Notification.Name("app.browsersheriff.suite.who"),object:nil,userInfo:nil,deliverImmediately:true) }
+        publishState()
+    }
+    @discardableResult func closeBox() -> Bool {
+        guard let old=box else { return false }
+        if board != nil { closeBoard() }          // 도구 없이 판서만 남지 않게. 쓴 것은 다시 켜서 ↶ 로 살린다
+        old.dismiss(); box=nil; publishState(); return browserSay("closed")
+    }
+    @objc func boxAction() { if box == nil { showBox(on:screenHere,6) } else { _=closeBox() } }
+    @objc func browserHere(_ note: Notification) { browser=pid_t(note.userInfo?["pid"] as? String ?? "") ?? 0 }
+    // 크롬에서 할 일을 건넨다. 듣는 도우미가 없으면 거짓.
+    @discardableResult func browserSay(_ what: String) -> Bool {
+        guard browser>1, kill(browser,0)==0 else { browser=0; return false }
+        DistributedNotificationCenter.default().postNotificationName(Notification.Name("app.browsersheriff.suite.button"),object:nil,userInfo:["button":what,"to":String(browser)],deliverImmediately:true)
+        return true
+    }
+    func suiteOn(_ name: String) -> Bool {
+        switch name {
+        case "start": return active && !quiet
+        case "focus": return active && focus
+        case "board": return box?.board?.writing == true
+        case "through": return pins.contains{ $0.through }
+        default: return false
+        }
+    }
+    // 단추 설명에 지금 쓰는 단축키를 붙인다. 사용자가 바꾼 것까지 그대로다.
+    func suiteSay(_ name: String, fixed: Bool) -> String {
+        let text=BoxKit.say(name,on:suiteOn(name),writing:box?.board != nil,fixed:fixed), key=["start":"present","focus":"focus","board":"board","snip":"snip","clip":"clip","pins":"clear"][name].flatMap{ combos[$0]?.label }
+        return key==nil ? text : text+" ("+key!+")"
+    }
+    func suiteTap(_ name: String) {
+        switch name {
+        case "start": startAction()
+        case "stop": stopAction()
+        case "focus": toggleFocus()
+        case "board": boardAction()
+        case "snip": snipAction()
+        case "clip": pinClipboard()
+        case "through": throughPins()
+        case "pins": clearPins()
+        // 크롬이 이어져 있으면 캡처 탭의 ‘캡처 후’ 설정대로 하고, 아니면 앱이 골라 저장하고 복사한다.
+        case "area": if !browserSay(name) { snipSaveAction() }
+        case "home":
+            tell(closeBox() ? "크롬으로 돌아갔습니다 · 크롬의 다있쌤 단추(✳)나 페이지 끝의 책갈피로 사이드바를 엽니다" : "통합앱을 닫았습니다 · 메뉴 막대의 다있쌤에서 다시 띄웁니다")
+        case "next":
+            guard let from=box?.stage, let next=nextScreen(after:from.frame) else { return }
+            if board != nil { moveBoard(to:next) } else { showBox(on:next,4) }
+        case "fix": if let box=box { box.setFixed(!box.fixed) }
+        default: if let edge=BoxEdge(rawValue:name) { box?.setEdge(edge) }
+        }
+        box?.face.needsDisplay=true
+    }
+    // 막대의 ‘다른 모니터’. 모니터가 셋 이상이면 차례로 돈다.
     func nextScreen(after stage: NSRect) -> NSScreen? {
         let all=NSScreen.screens
         guard all.count>1 else { return nil }
@@ -1499,7 +1589,7 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
         }
     }
     // 화면을 찍을 때 빼야 하는 우리 도구들. 핀과 판서는 자료이므로 남긴다.
-    var ownTools:[NSWindow] { [board?.kit,board?.kit?.tip,ring,veil,notice].compactMap{ $0 as NSWindow? } }
+    var ownTools:[NSWindow] { [box,box?.tip,ring,veil,notice].compactMap{ $0 as NSWindow? } }
     // 확대한 그림을 띄운 창들. 모자이크는 판서와 같은 원래 좌표의 화면을 떠야 한다.
     var lensWindows:[NSWindow] { [window as NSWindow?].compactMap{ $0 }+parked.values.map{ $0.window } }
     @available(macOS 14.0,*)
@@ -1622,7 +1712,7 @@ final class Presenter: NSObject, NSApplicationDelegate, SCStreamOutput, SCStream
             reportSnip(ticket,"")
             return
         }
-        snipping=true
+        snipping=true; syncOut()
         snipSave=save
         snipTicket=save ? ticket : ""
         // 확대 중이면 눈에 보이는 위치와 실제 화면 좌표가 어긋난다. 조각 내는 동안만 원래 크기로 돌린다.
@@ -3484,12 +3574,21 @@ enum Loupe {
         return max(0,min(room*(1-1/to),corner(held,from)+mouse/from-mouse/to))/(1-1/to)
     }
 }
-// 도구 상자의 단추. 자리 계산은 창을 모르며 윈도우(BoxKit)와 숫자가 같다. y 는 위에서 아래로 잰다.
-enum BoxHit: Equatable { case pick, tool(Mark.Kind), color(Int), heft(Int), undo, redo, clear, ground, mouse, wipe, screen, smaller, actual, larger, save, fix, close }
+// 도구 상자의 단추. 자리 계산은 창을 모르며 윈도우(BoardKit)와 숫자가 같다. y 는 위에서 아래로 잰다.
+// act 는 다있쌤 쪽 단추의 이름이다(발표 · 집중 · 옮기기 …). 하는 일은 Presenter.suiteTap 에 모여 있다.
+enum BoxHit: Equatable { case act(String), pick, tool(Mark.Kind), color(Int), heft(Int), undo, redo, clear, ground, mouse, wipe, smaller, actual, larger, save, fix, close }
+// 통합앱이 붙는 모니터의 끝
+enum BoxEdge: String, CaseIterable { case right, left, top, bottom; var flat: Bool { self == .top || self == .bottom } }
+// 펼친 모습 한 벌. 초록 칸(다있쌤)과, 판서 중이면 남색 칸(판서).
+struct BoxSheet {
+    var cells:[(NSRect,BoxHit)]=[], lines:[NSRect]=[], size=NSSize.zero
+    var green=NSRect.zero, head=NSRect.zero, title=NSRect.zero, navy=NSRect.zero, band=NSRect.zero
+}
 enum BoxKit {
-    static let wide: CGFloat = 84, thin: CGFloat = 22, head: CGFloat = 84, edge: CGFloat = 8
-    // 다있쌤 책갈피(초록 막대)와 한눈에 갈리게 판서는 필기구로 그린다: 숨으면 노란 연필, 펼치면 종이색 머리에 남색 상자.
-    static let navy=0x27304A, night=0x1F2740, sun=0xFFCD3C, paper=0xFFF4D6, milk=0xF6F3EA, scrawl=0xE5484D
+    // 접었을 때: 필통 30 x 72, 판서 중이면 그 밑에서 연필(22 x 84)이 나와 모두 138.
+    static let wide: CGFloat = 84, thin: CGFloat = 30, pouch: CGFloat = 72, whole: CGFloat = 138, edge: CGFloat = 8
+    static let navy=0x27304A, night=0x1F2740, sun=0xFFCD3C, milk=0xF6F3EA
+    static let green=0x173B36, cloth=0x235A4F, seam=0x35796B, lime=0xDFF39C, leaf=0xEAF7E2, moss=0x2B5A50, ink=0x16342B
     // 끝이 아래로 선 연필(22 x 84). 빛깔과 꼭짓점: 지우개 · 쇠붙이 · 쇠붙이 줄 둘 · 깎인 나무 · 몸통 세 면 · 심
     static let pencil: [(Int,[CGFloat])] = [
         (0xF28B9B,[2,12,2,7,3.5,4,7,2,15,2,18.5,4,20,7,20,12]),
@@ -3502,6 +3601,9 @@ enum BoxKit {
         (0xE9A51F,[14.5,18,20,18,20,59,17.25,62.5,14.5,59]),
         (0x27304A,[8.8,76.5,13.2,76.5,11,82.5])]
     static let rim: [CGFloat] = [2,12,2,7,3.5,4,7,2,15,2,18.5,4,20,7,20,59,13.2,76.5,11,82.5,8.8,76.5,2,59]
+    // 필통(30 x 72). 오른쪽이 화면 끝에 닿는다.
+    static let purse: [CGFloat] = [30,2,12,2,7.6,2.6,4.5,4.5,2.6,7.6,2,12,2,62,2.5,65.5,4,68,6.5,69.5,10,70,30,70]
+    static let flap: [CGFloat] = [12,3,16,3,16,69,10,69,6.8,68.4,4.8,67,3.4,65,3,62,3,12,3.6,8.2,5.3,5.3,8.2,3.6]
     static func tint(_ rgb: Int,_ alpha: CGFloat = 1) -> NSColor {
         NSColor(srgbRed:CGFloat(rgb>>16&255)/255,green:CGFloat(rgb>>8&255)/255,blue:CGFloat(rgb&255)/255,alpha:alpha)
     }
@@ -3517,50 +3619,110 @@ enum BoxKit {
         for (i,(rgb,points)) in pencil.enumerated() { tint(idle && i>4 && i<8 ? faded[i-5] : rgb).setFill(); shape(points).fill() }
         tint(navy,0.7).setStroke(); whole.lineWidth=1; whole.stroke()
     }
+    static func paintStar(_ x: CGFloat,_ y: CGFloat,_ r: CGFloat) {
+        let star=NSBezierPath(), k=r*0.7071; star.lineWidth=2; star.lineCapStyle = .round
+        for (a,b) in [(r,0),(k,k),(0,r),(-k,k)] as [(CGFloat,CGFloat)] { star.move(to:NSPoint(x:x-a,y:y-b)); star.line(to:NSPoint(x:x+a,y:y+b)) }
+        tint(lime).setStroke(); star.stroke()
+    }
+    static func paintPurse() {
+        let body=shape(purse); tint(cloth).setFill(); body.fill(); tint(seam).setFill(); shape(flap).fill()
+        tint(navy).setStroke(); body.lineWidth=1.6; body.stroke()
+        let zip=NSBezierPath(); zip.move(to:NSPoint(x:8.5,y:9)); zip.line(to:NSPoint(x:8.5,y:56)); zip.lineWidth=2.4; zip.setLineDash([2,2],count:2,phase:0); tint(lime).setStroke(); zip.stroke()
+        let pull=NSBezierPath(roundedRect:NSRect(x:6.3,y:55,width:4.4,height:9),xRadius:2,yRadius:2); tint(milk).setFill(); pull.fill(); tint(navy).setStroke(); pull.lineWidth=0.7; pull.stroke()
+        paintStar(21.5,36,5.5)
+    }
+    // 접은 그림은 오른쪽 끝에 선 모양 하나뿐이다. 다른 끝에서는 뒤집거나 눕혀 그린다. 차례는 m11 m12 m21 m22 dx dy.
+    static func turn(_ edge: BoxEdge) -> [CGFloat] {
+        switch edge {
+        case .right: return [1,0,0,1,0,0]
+        case .left: return [-1,0,0,1,thin,0]
+        case .top: return [0,-1,1,0,0,thin]
+        case .bottom: return [0,1,1,0,0,0]
+        }
+    }
+    static func label(_ hit: BoxHit, writing: Bool) -> String { hit == .mouse ? (writing ? "마우스" : "다시 쓰기") : (writing ? "지우고 마우스" : "새로 쓰기") }
+    // 연필과 판서 칸 머리에 적는 글. 누르면 할 일이 아니라 지금 상태를 적는다(사용자 요청, 2026-12-26).
+    static func mode(writing: Bool) -> String { writing ? "판서" : "마우스" }
+    static let slate = "확대는 화면 위에 쓸 때만 됩니다"
+    static let suite = ["start","stop","focus","board","snip","clip","through","pins","area"]      // 앱이 혼자 하는 것만 둔다. 크롬이 있어야 하는 것(스크롤 캡처 · 설정 · 잠그기)은 뺐다(사용자 요청, 2026-12-26)
+    // 옮기기: 화살표 넷은 십자로, 한가운데는 다른 모니터. 남는 모서리에 고정.
+    static let pad: [(String,Int,Int)] = [("top",1,0),("left",0,1),("next",1,1),("right",2,1),("bottom",1,2),("fix",2,0)]
     // 맨 위의 넓은 단추 둘. 화살표 그림 하나로는 ‘마우스 쓰기’ 를 찾지 못했다(사용자 보고, 2026-12-25). 글로 적어 둔다.
     static let wides: [BoxHit] = [.mouse,.wipe]
-    static func label(_ hit: BoxHit, writing: Bool) -> String { hit == .screen ? "다른 모니터" : hit == .mouse ? (writing ? "마우스" : "다시 쓰기") : (writing ? "지우고 마우스" : "새로 쓰기") }
-    // 상자 머리와 접힌 연필에 적는 글. 누르면 할 일이 아니라 지금 상태를 적는다(사용자 요청, 2026-12-26).
-    static func mode(writing: Bool) -> String { writing ? "판서" : "마우스" }
     static let zooms: [BoxHit] = [.smaller,.actual,.larger]
-    static let slate = "확대는 화면 위에 쓸 때만 됩니다"
     static var tools: [BoxHit] { [.pick]+Board.tools.map{ .tool($0.0) }+[.clear] }
     static let acts: [BoxHit] = [.undo,.redo,.ground,.save,.fix,.close]
-    // 단추 줄의 수. 모니터가 두 대 이상이면(more) 넓은 단추 둘 밑에 ‘다른 모니터’ 가 한 줄 더 붙는다.
-    static func rows(_ more: Bool) -> CGFloat { more ? 15 : 14 }
-    static func button(_ room: CGFloat, _ more: Bool = false) -> CGFloat { max(20,min(34,floor((room-99)/rows(more)))) }
-    static func cells(_ b: CGFloat, _ more: Bool = false) -> (list: [(NSRect,BoxHit)], lines: [CGFloat], tall: CGFloat) {
-        var out:[(NSRect,BoxHit)]=[], lines:[CGFloat]=[], y: CGFloat=5
-        func pairs(_ all: [BoxHit]) {
-            for (i,hit) in all.enumerated() { out.append((NSRect(x:i%2==0 ? 6 : 43,y:y+CGFloat(i/2)*b+1,width:35,height:b-2),hit)) }
-            y+=CGFloat((all.count+1)/2)*b
+    // 펼친 모습. room 은 쓸 수 있는 화면, pen 은 판서 중인지, many 는 모니터가 두 대 이상인지.
+    // 옆 끝에서는 세로로 선 칸(폭 84), 위아래 끝에서는 가로로 누운 칸(높이 84). 한 줄로 다 놓이지 않는 낮은 · 좁은 화면에서는 두 칸을 나란히 둔다.
+    static func sheet(_ edge: BoxEdge,_ room: NSSize, pen: Bool, many: Bool) -> BoxSheet {
+        var out=BoxSheet()
+        let far=(edge.flat ? room.width : room.height)-BoxKit.edge*2, first: CGFloat=edge.flat ? 167 : 123, second: CGFloat=edge.flat ? 278 : 122
+        let small: CGFloat=edge.flat ? 26 : 20, big: CGFloat=edge.flat ? 40 : 34, a: CGFloat=edge.flat ? 5 : 6, b: CGFloat=edge.flat ? 11 : 14
+        let twin=pen && far<first+second+(a+b)*small
+        func fit(_ fixed: CGFloat,_ count: CGFloat) -> CGFloat { max(edge.flat ? 20 : 15,min(big,floor((far-fixed)/count))) }
+        let one = !pen ? max(small,fit(first,a)) : twin ? fit(second,b) : fit(first+second,a+b)
+        let greenLong=first+a*one, navyLong=second+b*one
+        func add(_ x: CGFloat,_ y: CGFloat,_ w: CGFloat,_ h: CGFloat,_ hit: BoxHit) { out.cells.append((NSRect(x:x,y:y,width:w,height:h),hit)) }
+        func pairs(_ all: [BoxHit],_ x: CGFloat,_ y: CGFloat) {
+            for (i,hit) in all.enumerated() {
+                if i%2==0, i==all.count-1 { if edge.flat { add(x+CGFloat(i/2)*one+1,y+5,one-2,74,hit) } else { add(x+6,y+CGFloat(i/2)*one+1,72,one-2,hit) } }      // 짝이 없으면 두 칸을 다 쓴다
+                else if edge.flat { add(x+CGFloat(i/2)*one+1,y+(i%2==0 ? 5 : 43),one-2,36,hit) } else { add(x+(i%2==0 ? 6 : 43),y+CGFloat(i/2)*one+1,35,one-2,hit) }
+            }
         }
-        for hit in more ? wides+[.screen] : wides { out.append((NSRect(x:6,y:y+1,width:72,height:b-2),hit)); y+=b }
+        func rule(_ x: CGFloat,_ y: CGFloat) { out.lines.append(edge.flat ? NSRect(x:x+4,y:y+12,width:1,height:60) : NSRect(x:x+12,y:y+4,width:60,height:1)) }
+        func pads(_ x: CGFloat,_ y: CGFloat,_ w: CGFloat,_ h: CGFloat) { for (name,i,j) in pad where many || name != "next" { add(x+CGFloat(i)*(w+1.5),y+CGFloat(j)*(h+1.5),w,h,.act(name)) } }
+        if edge.flat {
+            out.green=NSRect(x:0,y:0,width:greenLong,height:wide); out.head=NSRect(x:0,y:0,width:76,height:wide); out.title=NSRect(x:0,y:2,width:76,height:44)
+            add(5,49,66,29,.act("home"))
+            pairs(suite.map{ .act($0) },80,0); rule(80+5*one-1,0); pads(87+5*one,5,23.5,23.5)
+            guard pen else { out.size=NSSize(width:greenLong,height:wide); return out }
+            let x0: CGFloat=twin ? 0 : greenLong, y0: CGFloat=twin ? wide : 0
+            out.navy=NSRect(x:x0,y:y0,width:twin ? max(greenLong,navyLong) : navyLong,height:wide); out.band=NSRect(x:x0,y:y0,width:24,height:wide)
+            var x=x0+28
+            for (i,hit) in wides.enumerated() { add(x,y0+(i==0 ? 5 : 43),84,36,hit) }
+            x+=88
+            add(x,y0+43,26,36,.smaller); add(x,y0+5,54,36,.actual); add(x+28,y0+43,26,36,.larger)
+            x+=56; rule(x,y0); x+=9
+            pairs(tools,x,y0); x+=8*one; rule(x,y0); x+=9
+            for i in 0..<7 { add(x+CGFloat(i%4)*18.5,y0+CGFloat(i/4)*20+7,16,16,.color(i)) }
+            for i in 0..<3 { add(x+CGFloat(i)*24.5,y0+53,21,22,.heft(i)) }
+            x+=74; rule(x,y0); x+=9
+            pairs(acts,x,y0)
+            out.size=NSSize(width:twin ? max(greenLong,navyLong) : greenLong+navyLong,height:twin ? wide*2 : wide)
+            if twin { out.green.size.width=out.size.width }
+            return out
+        }
+        out.green=NSRect(x:0,y:0,width:wide,height:greenLong); out.head=NSRect(x:0,y:0,width:wide,height:36); out.title=out.head
+        pairs(suite.map{ .act($0) },0,40); rule(0,40+5*one-1); pads(6,47+5*one,23,21.5)
+        add(6,118+5*one,72,one-2,.act("home"))
+        guard pen else { out.size=NSSize(width:wide,height:greenLong); return out }
+        let x0: CGFloat=twin ? wide : 0, y0: CGFloat=twin ? 0 : greenLong
+        out.navy=NSRect(x:x0,y:y0,width:wide,height:twin ? max(greenLong,navyLong) : navyLong); out.band=NSRect(x:x0,y:y0,width:wide,height:24)
+        var y=y0+28
+        for hit in wides { add(x0+6,y+1,72,one-2,hit); y+=one }
         // 화면 확대: 작게 · 지금 배율(누르면 원래 크기) · 크게
-        for (i,hit) in zooms.enumerated() { out.append((NSRect(x:[6,28,56][i],y:y+1,width:[21,27,22][i],height:b-2),hit)) }
-        y+=b
-        lines.append(y+4); y+=9
-        pairs(tools)
-        lines.append(y+4); y+=9
-        for i in 0..<7 { out.append((NSRect(x:7+CGFloat(i%4)*18.5,y:y+CGFloat(i/4)*20+2,width:16,height:16),.color(i))) }
+        for (i,hit) in zooms.enumerated() { add(x0+([6,28,56] as [CGFloat])[i],y+1,([21,27,22] as [CGFloat])[i],one-2,hit) }
+        y+=one; rule(x0,y); y+=9
+        pairs(tools,x0,y); y+=8*one; rule(x0,y); y+=9
+        for i in 0..<7 { add(x0+7+CGFloat(i%4)*18.5,y+CGFloat(i/4)*20+2,16,16,.color(i)) }
         y+=40
-        for i in 0..<3 { out.append((NSRect(x:7+CGFloat(i)*24.5,y:y+1,width:21,height:20),.heft(i))) }
-        y+=22
-        lines.append(y+4); y+=9
-        pairs(acts)
-        return (out,lines,y+5)
+        for i in 0..<3 { add(x0+7+CGFloat(i)*24.5,y+1,21,20,.heft(i)) }
+        y+=22; rule(x0,y); y+=9
+        pairs(acts,x0,y)
+        out.size=NSSize(width:twin ? wide*2 : wide,height:twin ? max(greenLong,navyLong) : greenLong+navyLong)
+        if twin { out.green.size.height=out.size.height }
+        return out
     }
-    // 머리(손잡이)가 놓일 자리와, 단추를 아래로 펼칠지 위로 펼칠지. room 은 쓸 수 있는 높이.
-    // 낮은 화면의 한가운데처럼 어느 쪽도 모자라면 펼치는 동안만 머리를 밀어(open) 상자를 화면 안에 둔다.
-    static func plan(room: CGFloat, spot: CGFloat, more: Bool = false) -> (top: CGFloat, open: CGFloat, below: Bool, button: CGFloat) {
-        let top=(edge+max(0,room-head-edge*2)*max(0,min(1,spot))).rounded()
-        let under=room-top-head-edge, over=top-edge, below = under>=34*rows(more)+99 || under>=over
-        let b=button(max(0,below ? under : over),more), tall=cells(b,more).tall
-        return (top,below ? max(edge,min(top,room-edge-head-tall)) : max(top,edge+tall),below,b)
+    // 끝을 따라 놓이는 자리(위 또는 왼쪽에서). 접은 자리는 그대로 두고, 펼친 것이 화면을 넘치면 그동안만 민다. 접은 자리는 늘 펼친 것 안에 든다.
+    static func spotAt(_ room: CGFloat,_ spot: CGFloat, long: CGFloat? = nil) -> CGFloat {
+        let at=(edge+max(0,room-whole-edge*2)*max(0,min(1,spot))).rounded()
+        guard let long=long else { return at }
+        return max(edge,min(at,room-edge-long))
     }
     static func hint(_ hit: BoxHit, fixed: Bool, writing: Bool, ground: Board.Ground, key: String) -> String {
         let slated=writing && ground != .clear
         switch hit {
+        case .act: return ""          // 다있쌤 쪽 설명은 say(_:) 에 있다
         case .pick: return "고르기 (V) · 끌어 옮기고 모퉁이로 크기 · Delete 지우기"
         case .tool(let kind): return Board.tools.first{ $0.0==kind }?.2 ?? ""
         case .color(let i): return i==Ink.customIndex ? "다른 색 고르기" : "색 (\(i+1)) · 형광펜은 색을 따로 기억합니다"
@@ -3571,25 +3733,62 @@ enum BoxKit {
         case .ground: return "바탕 바꾸기 (B) · 지금: "+ground.name
         case .mouse: return writing ? "마우스 쓰기 (스페이스바 · \(key)) · 판서와 확대를 둔 채 화면을 넘기거나 프로그램을 바꿉니다" : "이어서 쓰기 (\(key)) · 화면 끝의 연필을 눌러도 됩니다"
         case .wipe: return writing ? "모두 지우고 마우스 쓰기 · 다시 쓸 때는 화면 끝의 연필을 누릅니다" : "모두 지우고 새로 쓰기 · 되돌리기로 살릴 수 있습니다"
-        case .screen: return "판서를 다른 모니터로 옮기기 · 쓴 것은 그 화면에 두고 가고, 돌아오면 다시 보입니다"
         case .smaller: return slated ? slate : "작게 · ⌃⌥ + 휠로도 됩니다"
         case .actual: return slated ? slate : "원래 크기로"
         case .larger: return slated ? slate : "크게 · ⌃⌥ + 휠로도 됩니다 · 쓰기 시작할 때까지 화면이 마우스를 따라갑니다"
         case .save: return "화면째 저장하고 복사 · 바탕화면 ‘캡처이미지’"
-        case .fix: return fixed ? "고정됨 · 누르면 마우스가 떠날 때 숨습니다" : "숨김 켜짐 · 누르면 늘 펼쳐 둡니다"
+        case .fix: return pinned(fixed)
         case .close: return writing ? "판서 끝내기 (Esc) · 쓴 것은 다시 켜서 되돌리기로 살립니다" : "판서 끝내기 · 마우스를 쓰는 동안 Esc 는 쓰던 프로그램이 받습니다"
         }
     }
+    static func pinned(_ fixed: Bool) -> String { fixed ? "고정됨 · 누르면 마우스가 떠날 때 숨습니다" : "숨김 켜짐 · 누르면 늘 펼쳐 둡니다" }
+    // 다있쌤 단추의 설명. on 은 지금 켜져 있는지, writing 은 판서가 떠 있는지(마우스를 쓰는 동안에도).
+    static func say(_ name: String, on: Bool, writing: Bool, fixed: Bool) -> String {
+        switch name {
+        case "start": return on ? "발표 중 · 확대와 포인터 원" : "발표 시작 · 확대와 포인터 원"
+        case "stop": return "발표 종료"
+        case "focus": return on ? "집중 모드 끄기" : "집중 모드 켜기 · 둘레를 어둡게"
+        case "board": return on ? "판서 끝내기 · 쓴 것은 다시 켜서 되돌리기로 살립니다" : writing ? "다시 쓰기" : "화면에 판서하기"
+        case "snip": return "화면 조각 잘라 붙이기"
+        case "clip": return "클립보드 붙이기"
+        case "through": return on ? "핀 클릭 통과 끄기" : "핀 클릭 통과 켜기"
+        case "pins": return "핀 모두 닫기"
+        case "area": return "선택 영역 캡처"
+        case "home": return writing ? "판서를 끝내고 크롬 사이드바로 돌아가기" : "통합앱을 닫고 크롬 사이드바로 돌아가기"
+        case "fix": return pinned(fixed)
+        case "next": return writing ? "다른 모니터로 · 쓴 것은 그 화면에 두고 가고, 돌아오면 다시 보입니다" : "다른 모니터로"
+        case "top": return "화면 위쪽 끝으로"
+        case "bottom": return "화면 아래쪽 끝으로"
+        case "left": return "화면 왼쪽 끝으로"
+        case "right": return "화면 오른쪽 끝으로"
+        default: return ""
+        }
+    }
+    static func ring(_ x: CGFloat,_ y: CGFloat,_ r: CGFloat) -> [CGFloat] { (0...24).flatMap{ i -> [CGFloat] in let a=Double(i)*Double.pi/12; return [x+r*CGFloat(cos(a)),y+r*CGFloat(sin(a))] } }
     // 24칸짜리 그림. 채우는 것과 긋는 것. 글꼴에 없는 모양만 여기에 있다.
     static func art(_ hit: BoxHit) -> [(fill: Bool, points: [CGFloat])] {
         switch hit {
+        case .act("start"): return [(false,[7,4,20,12,7,20,7,4])]
+        case .act("stop"): return [(false,[6,6,18,6,18,18,6,18,6,6])]
+        case .act("focus"): return [(false,ring(12,12,6)),(true,ring(12,12,1.6)),(false,[12,2.5,12,6]),(false,[12,18,12,21.5]),(false,[2.5,12,6,12]),(false,[18,12,21.5,12])]
+        case .act("board"): return [(false,[4,20,5,15.6,15.8,4.8,19.2,8.2,8.4,19,4,20]),(false,[13.4,7.2,16.8,10.6])]
+        case .act("snip"): return [(false,[8.5,3,15.5,3,14.5,10,17.5,13.5,6.5,13.5,9.5,10,8.5,3]),(false,[12,14,12,21]),(false,[20,15.5,20,21.5]),(false,[17,18.5,23,18.5])]      // ‘핀 모두 닫기’ 와 같은 핀에 더하기
+        case .act("clip"): return [(false,[9,5,6,5,6,21,18,21,18,5,15,5]),(false,[9,3,15,3,15,7,9,7,9,3])]
+        case .act("through"): return [(false,[8,3,8,17,11.4,13.9,13.8,19.4,16.2,18.4,13.8,12.9,18.4,12.6,8,3]),(false,[3,3.5,20.5,21])]
+        case .act("pins"): return [(false,[8.5,3,15.5,3,14.5,10,17.5,13.5,6.5,13.5,9.5,10,8.5,3]),(false,[12,14,12,21]),(false,[3,3.5,20.5,21])]
+        case .act("area"): return [(false,[4,8,4,4,8,4]),(false,[16,4,20,4,20,8]),(false,[20,16,20,20,16,20]),(false,[8,20,4,20,4,16]),(false,[11,4,13,4]),(false,[11,20,13,20]),(false,[4,11,4,13]),(false,[20,11,20,13])]
+        case .act("top"): return [(false,[12,20,12,4]),(false,[6,10,12,4,18,10])]
+        case .act("bottom"): return [(false,[12,4,12,20]),(false,[6,14,12,20,18,14])]
+        case .act("left"): return [(false,[20,12,4,12]),(false,[10,6,4,12,10,18])]
+        case .act("right"): return [(false,[4,12,20,12]),(false,[14,6,20,12,14,18])]
+        case .act("next"): return [(false,[2,4,13,4,13,12,2,12,2,4]),(false,[17,8,22,8,22,16,11,16]),(false,[14,13,11,16,14,19])]
         case .tool(.marker): return [(true,[6,14,14,4,20,9,12,18]),(true,[6,14,12,18,8,19,5,17]),(false,[4,21.5,20,21.5])]
         case .tool(.under): return [(false,[7,3,7,10,9,14,12,15,15,14,17,10,17,3]),(false,[5,20,19,20])]
         case .tool(.fade): return [(false,[3,18,6,11,9,14]),(false,[12.5,11,15,8]),(false,[19,5.5,19.2,5.3])]
         case .ground: return [(false,[3,4,21,4,21,16,3,16,3,4]),(false,[8,21,12,16,16,21])]
         case .mouse: return [(true,[6,2,6,19,10,15.5,12.6,21.5,15.4,20.3,12.8,14.4,18,14.2])]
         case .save: return [(false,[12,3,12,14]),(false,[8,10,12,14,16,10]),(false,[4,15,4,20,20,20,20,15])]
-        case .fix: return [(true,[8.5,3,15.5,3,14.5,10,17.5,13.5,6.5,13.5,9.5,10]),(false,[12,14,12,21])]
+        case .fix, .act("fix"): return [(true,[8.5,3,15.5,3,14.5,10,17.5,13.5,6.5,13.5,9.5,10]),(false,[12,14,12,21])]
         default: return []
         }
     }
@@ -3616,7 +3815,8 @@ final class BoardWindow: PinWindow {
     var ghostTimer: Timer?
     // 화면 위에 쓴 것과 칠판에 쓴 것은 따로 둔다. 지금 보이지 않는 쪽이 여기에 있다.
     var leaf: (marks:[Mark], past:[[Mark]], future:[[Mark]]) = ([],[],[])
-    var kit: BoardBox?
+    // 막대는 앱의 것이다. 지금 쓰는 판서만 그것을 건드린다.
+    var kit: BoardBox? { host?.board === self ? host?.box : nil }
     // 확대한 화면에서 지금 보이는 곳. 표시는 늘 원래 크기의 화면 좌표로 담고, 그릴 때와 누를 때만 이것으로 옮긴다.
     var sight: (scale: CGFloat, corner: NSPoint)=(1,.zero)
     // 칠판이 화면을 가리고 있다. 마우스를 쓰는 동안에는 칠판이 비켜 있으므로 뒤의 화면을 확대할 수 있다.
@@ -3650,10 +3850,9 @@ final class BoardWindow: PinWindow {
     }
     // going 이 아니면 마우스를 쓰는 채로 켠다. 글쇠를 건드리지 않아 쓰던 프로그램이 그대로 앞에 있다.
     func begin(writing going: Bool=true) {
-        kit=BoardBox(board:self)
         if going { makeKeyAndOrderFront(nil); makeFirstResponder(canvas) }
         else { writing=false; ignoresMouseEvents=true; if ground == .clear && !marks.isEmpty { orderFrontRegardless() } }
-        kit?.place(); kit?.orderFrontRegardless()
+        host?.showBox(on:display,0)
     }
     override func layout(centre: NSPoint? = nil) {
         setFrame(stage,display:false); canvas?.frame=NSRect(origin:.zero,size:stage.size); canvas?.needsDisplay=true
@@ -3708,13 +3907,13 @@ final class BoardWindow: PinWindow {
         case .wipe:
             let going=writing; ghosts=[]; inkTap(.cancel)
             if going { canvas?.note=""; rest() } else { write() }
-        case .screen: if let host=host, let next=host.nextScreen(after:stage) { host.moveBoard(to:next) }; return
         case .smaller: host?.boardZoom(Loupe.step(host?.scale ?? 1,up:false),aim:true)
         case .actual: host?.boardZoom(1)
         case .larger: host?.boardZoom(Loupe.step(host?.scale ?? 1,up:true),aim:true)
         case .save: saveOut()
         case .fix: kit?.setFixed(!(kit?.fixed ?? false))
         case .close: host?.closeBoard(); return
+        case .act(let name): host?.suiteTap(name); return
         }
         canvas?.needsDisplay=true
     }
@@ -3725,9 +3924,13 @@ final class BoardWindow: PinWindow {
     static var escHeld: ()->Bool={ CGEventSource.keyState(.combinedSessionState,key:53) }
     static var quietEnough: Double { min(2,NSEvent.keyRepeatDelay+0.1) }
     func leave() {
-        leaving=true; heldAt=CFAbsoluteTimeGetCurrent(); armed=nil; ignoresMouseEvents=true; kit?.ignoresMouseEvents=true
+        leaving=true; heldAt=CFAbsoluteTimeGetCurrent(); armed=nil; ignoresMouseEvents=true
         // 화면째 저장하는 중이면 쓴 것이 그림에 담기게 그대로 둔다.
-        if !hushed { for window in [self,kit,kit?.tip,host?.quiet==true ? host?.window : nil] as [NSWindow?] { window?.alphaValue=0 } }
+        if !hushed {
+            for window in [self,host?.quiet==true ? host?.window : nil] as [NSWindow?] { window?.alphaValue=0 }
+            kit?.refresh()                                     // 연필과 판서 칸이 들어간다. 필통은 남는다
+            if host?.quiet == true { host?.clearZooms() }      // 확대 화면을 켜는 중이었으면 뒤늦게 뜨지 않게
+        }
         // 뗐다는 신호를 못 받아도(그사이 다른 프로그램이 앞으로 나왔을 때) 보이지 않는 채로 남지 않는다.
         // 글쇠 상태를 읽지 못하는 Mac 에서는 늘 뗀 것으로 보이므로, 되풀이 신호가 끊긴 것까지 본다.
         let timer=Timer(timeInterval:0.05,repeats:true) { [weak self] timer in
@@ -3832,7 +4035,6 @@ final class BoardWindow: PinWindow {
         dropGrab(); closeEditor(keep:true); dropPalette()
         ghostTimer?.invalidate(); ghostTimer=nil; ghosts=[]
         leaveTimer?.invalidate(); leaveTimer=nil
-        kit?.dismiss(); kit=nil
         return BoardStay(at:number,size:stage.size,ground:ground,front:(marks,past,future),back:leaf)
     }
 }
@@ -3954,90 +4156,133 @@ final class BoardView: PinView {
         NSColor(calibratedWhite:board.ground == .green ? 1 : 0.1,alpha:0.6).setStroke(); dot.lineWidth=1; dot.stroke()
     }
 }
-// 판서 도구 상자. 사이드바를 숨겼을 때 나오는 책갈피처럼 움직이지만 모양은 다르다. 평소에는 화면 오른쪽 끝의 연필이고,
-// 마우스를 올리면 펼쳐졌다가 떠나면 숨는다. 고정(압정)을 켜면 늘 펼쳐 둔다. 머리를 위아래로 끌면 자리를 옮긴다.
+// 다있쌤판서통합앱(사용자 요청, 2026-12-26). 화면 끝에 붙는 막대 하나에 다있쌤 단추와 판서 도구가 같이 있다.
+// 평소에는 초록 필통이고, 판서를 켜면 그 밑으로 연필이 나온다. 마우스를 올리면 다있쌤 칸, 그 아래 판서 칸이 이어서 펼쳐졌다가 떠나면 숨는다.
+// 고정(압정)을 켜면 늘 펼쳐 둔다. 머리를 끌면 그 끝을 따라 옮기고, 화살표는 화면의 네 끝으로, 한가운데는 다른 모니터로 보낸다.
+// 판서 창이 아니라 앱(Presenter)이 들고 있다. 판서를 끝내도 필통은 남고, ‘사이드바로’ 를 눌러야 닫힌다.
 final class BoardBox: NSPanel {
-    weak var board: BoardWindow?
-    let face=BoxView(frame:NSRect(x:0,y:0,width:BoxKit.wide,height:BoxKit.head))
-    var open=true
+    weak var host: Presenter?
+    let face=BoxView(frame:NSRect(x:0,y:0,width:BoxKit.wide,height:BoxKit.wide))
+    var open=false
     var fixed=UserDefaults.standard.bool(forKey:"boardFixed")
     var spot=UserDefaults.standard.object(forKey:"boardSpot") as? Double ?? 0.06
-    var below=true, button: CGFloat=34
-    var more=false          // 모니터가 두 대 이상
-    // 처음 켰을 때는 펼친 채로 보여 준다. 한 번 들렀다 떠나거나 쓰기 시작하면 숨는다.
-    var greeting=true
+    var edge=BoxEdge(rawValue:UserDefaults.standard.string(forKey:"boardEdge") ?? "") ?? .right
+    var plan=BoxSheet(), many=false
+    // 판서가 없을 때 붙어 있을 모니터. 판서 중에는 판서하는 모니터를 따라간다.
+    var home: CGDirectDisplayID
+    // 켜거나 옮긴 뒤에는 펼친 채로 보여 준다. 한 번 들렀다 떠나거나 쓰기 시작하면 숨는다.
+    var greeting=true, greetTurn=0
+    // 마우스가 스쳐 펼쳐진 때. 펼치려고 누른 것이 그 자리에 온 단추를 누르지 않게 잠깐 듣지 않는다.
+    var openedAt=0.0
+    static let settle=0.3
     var tip: NSPanel?
-    init(board: BoardWindow) {
-        self.board=board
+    // Esc 로 걷는 중인 판서는 이미 끝난 것으로 그린다.
+    var board: BoardWindow? { guard let now=host?.board, !now.leaving else { return nil }; return now }
+    var stage: NSScreen? { host?.board?.display ?? NSScreen.screens.first{ Presenter.number(of:$0)==home } ?? NSScreen.screens.first }
+    init(host: Presenter, on screen: NSScreen) {
+        self.host=host; home=Presenter.number(of:screen)
         super.init(contentRect:face.frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         isOpaque=false; backgroundColor = .clear; hasShadow=true
         collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.stationary]; hidesOnDeactivate=false; isReleasedWhenClosed=false
         animationBehavior = .none; level=Pin.snipLevel
         face.kit=self; contentView=face
     }
-    // 글쇠는 판서 창이 계속 받아야 한다. 상자를 눌러도 가져오지 않는다.
+    // 글쇠는 판서 창이나 쓰던 프로그램이 계속 받아야 한다. 막대를 눌러도 가져오지 않는다.
     override var canBecomeKey: Bool { false }
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
     func place() {
-        guard let board=board else { return }
-        more=NSScreen.screens.count>1
-        let room=board.display.visibleFrame, plan=BoxKit.plan(room:room.height,spot:CGFloat(spot),more:more)
-        below=plan.below; button=plan.button
-        let tall=BoxKit.cells(button,more).tall, high=open ? BoxKit.head+tall : BoxKit.head, wide=open ? BoxKit.wide : BoxKit.thin
-        let top=open ? plan.open-(below ? 0 : tall) : plan.top
-        setFrame(NSRect(x:room.maxX-wide,y:room.maxY-top-high,width:wide,height:high),display:true)
-        face.frame=NSRect(x:0,y:0,width:wide,height:high); face.needsDisplay=true; face.displayIfNeeded(); invalidateShadow()   // 그림자는 연필 모양을 따른다
+        guard !gone, let stage=stage else { return }
+        if host?.board != nil { home=Presenter.number(of:stage) }
+        many=NSScreen.screens.count>1
+        let room=stage.visibleFrame, far=edge.flat ? room.width : room.height, pen=board != nil
+        var size: NSSize
+        if open { plan=BoxKit.sheet(edge,room.size,pen:pen,many:many); size=plan.size }
+        else { let long=pen ? BoxKit.whole : BoxKit.pouch; size=edge.flat ? NSSize(width:long,height:BoxKit.thin) : NSSize(width:BoxKit.thin,height:long) }
+        let at=BoxKit.spotAt(far,CGFloat(spot),long:open ? (edge.flat ? size.width : size.height) : nil)
+        let x=edge.flat ? room.minX+at : edge == .right ? room.maxX-size.width : room.minX
+        let y=edge.flat ? (edge == .top ? room.maxY-size.height : room.minY) : room.maxY-at-size.height
+        setFrame(NSRect(x:x,y:y,width:size.width,height:size.height),display:true)
+        face.frame=NSRect(origin:.zero,size:size); face.hover=nil; face.needsDisplay=true; face.displayIfNeeded(); invalidateShadow()   // 그림자는 필통과 연필 모양을 따른다
     }
     func setOpen(_ wanted: Bool) {
         guard open != wanted else { return }
-        open=wanted; say(nil,0); place()
+        open=wanted; say(nil); place()
+    }
+    // 판서가 켜지거나 꺼졌다. 연필과 판서 칸이 나오거나 들어간다.
+    func refresh() {
+        say(nil)
+        if board==nil, open, !fixed, !greeting, !frame.contains(NSEvent.mouseLocation) { open=false }
+        place()
+    }
+    // 새로 나타났거나 자리를 옮겼다. 펼친 채로 보여 주고, 마우스가 오지 않으면 seconds 뒤에 접는다(0 이면 쓰기 시작할 때까지).
+    func greet(_ seconds: Double) {
+        greeting=true; greetTurn+=1; let turn=greetTurn
+        say(nil); open=true; place(); orderFrontRegardless()
+        guard seconds>0 else { return }
+        DispatchQueue.main.asyncAfter(deadline:.now()+seconds) { [weak self] in
+            guard let self=self, self.greeting, turn==self.greetTurn else { return }
+            self.greeting=false
+            if !self.fixed, self.face.drag==nil, !self.frame.contains(NSEvent.mouseLocation) { self.setOpen(false) }
+        }
     }
     func setFixed(_ wanted: Bool) {
         fixed=wanted; UserDefaults.standard.set(wanted,forKey:"boardFixed"); if wanted { setOpen(true) }; face.needsDisplay=true
     }
-    // 마우스를 쓰는 동안에는 스친 것만으로 펼치지 않는다. 쓰던 프로그램의 스크롤 막대가 그 자리에 있다. 연필을 누르면 바로 다시 쓴다.
-    func entered() {
-        // 확대해 두었으면 펼친다. 원래 크기로 돌아갈 단추가 이 안에 있다.
-        if let board=board, !board.writing, board.sight.scale<=1, !open { if tip?.isVisible != true { say("누르면 다시 씁니다 (\(board.host?.boardKey ?? "⌃⌥W"))",42) }; return }
-        greeting=false; setOpen(true)
+    func setEdge(_ wanted: BoxEdge) {
+        guard edge != wanted else { return }
+        edge=wanted; UserDefaults.standard.set(wanted.rawValue,forKey:"boardEdge"); greet(4)
+    }
+    // 판서를 내려놓고 마우스를 쓰는 동안 연필에 스친 것만으로는 펼치지 않는다. 쓰던 프로그램의 스크롤 막대가 그 자리에 있다. 연필을 누르면 바로 다시 쓴다.
+    // 필통에 올리면 언제나 펼친다. 확대해 두었으면 연필에 올려도 펼친다(원래 크기로 돌아갈 단추가 이 안에 있다).
+    func entered(pencil: Bool = false) {
+        if !open, pencil, let board=board, !board.writing, board.sight.scale<=1 {
+            if tip?.isVisible != true { say("누르면 다시 씁니다 (\(board.host?.boardKey ?? "⌃⌥W"))",at:edge.flat ? NSRect(x:66,y:0,width:72,height:BoxKit.thin) : NSRect(x:0,y:66,width:BoxKit.thin,height:72)) }
+            return
+        }
+        greeting=false
+        if !open { setOpen(true); openedAt=CFAbsoluteTimeGetCurrent() }
     }
     // 마우스가 떠나면 잠깐 기다렸다 숨는다. 그 사이 돌아오거나 머리를 끌고 있으면 그대로 둔다.
     func left() {
-        say(nil,0)
+        say(nil)
         DispatchQueue.main.asyncAfter(deadline:.now()+0.26) { [weak self] in
             guard let self=self, !self.fixed, !self.greeting, self.face.drag==nil, !self.frame.contains(NSEvent.mouseLocation) else { return }
             self.setOpen(false)
         }
     }
     func tuck() { greeting=false; if !fixed && !frame.contains(NSEvent.mouseLocation) { setOpen(false) } }
-    func move(to top: CGFloat) {
-        guard let room=board?.display.visibleFrame.height else { return }
-        spot=Double(max(0,min(1,(top-BoxKit.edge)/max(1,room-BoxKit.head-BoxKit.edge*2)))); place()
+    func move(to at: CGFloat) {
+        guard let room=stage?.visibleFrame.size else { return }
+        spot=Double(max(0,min(1,(at-BoxKit.edge)/max(1,(edge.flat ? room.width : room.height)-BoxKit.whole-BoxKit.edge*2)))); place()
     }
-    // 단추 이름. 상자 왼쪽에 따로 띄운다.
-    func say(_ text: String?,_ y: CGFloat) {
-        // 끝낸 뒤에 늦게 온 마우스 신호가 이름표를 새로 띄우면 주인 없이 화면에 남는다.
-        guard let text=text, !gone, board?.leaving != true else { tip?.orderOut(nil); return }
+    // 단추 이름. 막대에서 화면 안쪽으로 띄운다. at 은 막대 안에서의 자리(위에서 아래로).
+    func say(_ text: String?, at: NSRect = .zero, green: Bool = false) {
+        // 닫은 뒤에 늦게 온 마우스 신호가 이름표를 새로 띄우면 주인 없이 화면에 남는다.
+        guard let text=text, !text.isEmpty, !gone else { tip?.orderOut(nil); return }
         let panel=tip ?? {
             let made=NSPanel(contentRect:NSRect(x:0,y:0,width:10,height:30),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
             made.isOpaque=false; made.backgroundColor = .clear; made.hasShadow=true; made.ignoresMouseEvents=true; made.hidesOnDeactivate=false
             made.animationBehavior = .none; made.isReleasedWhenClosed=false; made.level=Pin.snipLevel; made.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.stationary]
-            let view=NoticeView(frame:NSRect(x:0,y:0,width:10,height:30)); view.back=BoxKit.tint(BoxKit.navy,0.96); view.rim=BoxKit.tint(BoxKit.sun,0.85)
-            made.contentView=view; return made
+            made.contentView=NoticeView(frame:NSRect(x:0,y:0,width:10,height:30)); return made
         }()
         tip=panel
-        let wide=ceil((text as NSString).size(withAttributes:[.font:NSFont.boldSystemFont(ofSize:14)]).width)+28
-        panel.setFrame(NSRect(x:frame.minX-wide-8,y:frame.maxY-y-15,width:wide,height:30),display:false)
-        if let view=panel.contentView as? NoticeView { view.text=text; view.needsDisplay=true }
+        let wide=ceil((text as NSString).size(withAttributes:[.font:NSFont.boldSystemFont(ofSize:14)]).width)+28, room=stage?.visibleFrame ?? frame
+        var x=edge == .right ? frame.minX-wide-8 : frame.maxX+8, y=frame.maxY-at.midY-15
+        if edge.flat { x=frame.minX+at.midX-wide/2; y=edge == .top ? frame.minY-38 : frame.maxY+8 }
+        x=max(room.minX+4,min(x,room.maxX-wide-4))
+        panel.setFrame(NSRect(x:x,y:y,width:wide,height:30),display:false)
+        if let view=panel.contentView as? NoticeView {
+            view.back=BoxKit.tint(green ? BoxKit.green : BoxKit.navy,0.96); view.rim=BoxKit.tint(green ? BoxKit.lime : BoxKit.sun,0.85); view.text=text; view.needsDisplay=true
+        }
         panel.orderFrontRegardless()
     }
-    var gone=false
+    private(set) var gone=false
     func dismiss() { gone=true; tip?.vanish(); tip=nil; vanish() }
 }
 final class BoxView: NSView {
     weak var kit: BoardBox?
     var hover: Int?
-    var drag: (from: CGFloat, top: CGFloat, moved: Bool)?
+    var drag: (from: NSPoint, at: CGFloat, moved: Bool)?
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func updateTrackingAreas() {
@@ -4046,88 +4291,134 @@ final class BoxView: NSView {
         addTrackingArea(NSTrackingArea(rect:bounds,options:[.mouseEnteredAndExited,.mouseMoved,.activeAlways,.inVisibleRect],owner:self,userInfo:nil))
     }
     override func resetCursorRects() { addCursorRect(bounds,cursor:.arrow) }
-    // 펼쳤을 때 머리와 단추 줄이 창 안에서 차지하는 자리
-    var headTop: CGFloat { guard let kit=kit, kit.open, !kit.below else { return 0 }; return bounds.height-BoxKit.head }
-    var listTop: CGFloat { kit?.below == false ? 0 : BoxKit.head }
-    func cells() -> [(NSRect,BoxHit)] {
-        guard let kit=kit, kit.open else { return [] }
-        return BoxKit.cells(kit.button,kit.more).list.map{ ($0.0.offsetBy(dx:0,dy:listTop),$0.1) }
-    }
-    override func mouseEntered(with event: NSEvent) { kit?.entered() }
+    func cells() -> [(NSRect,BoxHit)] { kit?.open == true ? kit!.plan.cells : [] }
+    // 접은 그림에서 연필 쪽인지
+    func onPencil(_ at: NSPoint) -> Bool { guard let kit=kit, kit.board != nil else { return false }; return (kit.edge.flat ? at.x : at.y)>=BoxKit.pouch-4 }
+    override func mouseEntered(with event: NSEvent) { kit?.entered(pencil:onPencil(convert(event.locationInWindow,from:nil))) }
     override func mouseExited(with event: NSEvent) { hover=nil; needsDisplay=true; kit?.left() }
     override func mouseMoved(with event: NSEvent) {
-        guard let kit=kit, let board=kit.board else { return }
+        guard let kit=kit else { return }
+        let at=convert(event.locationInWindow,from:nil)
         // 창 크기가 바뀐 뒤에는 들어옴 알림이 빠질 수 있다. 움직임이 보이면 들어온 것이다.
-        if !kit.open { kit.entered(); if !kit.open { return } }
-        let at=convert(event.locationInWindow,from:nil), list=cells(), next=list.firstIndex{ $0.0.contains(at) }
+        if !kit.open { kit.entered(pencil:onPencil(at)); return }
+        let list=cells(), next=list.firstIndex{ $0.0.contains(at) }
         guard next != hover else { return }
         hover=next; needsDisplay=true
-        if let index=next { kit.say(BoxKit.hint(list[index].1,fixed:kit.fixed,writing:board.writing,ground:board.ground,key:board.host?.boardKey ?? "⌃⌥W"),list[index].0.midY) } else { kit.say(nil,0) }
+        guard let index=next else { kit.say(nil); return }
+        let (rect,hit)=list[index]
+        if case .act(let name)=hit { kit.say(kit.host?.suiteSay(name,fixed:kit.fixed),at:rect,green:true) }
+        else if let board=kit.board { kit.say(BoxKit.hint(hit,fixed:kit.fixed,writing:board.writing,ground:board.ground,key:board.host?.boardKey ?? "⌃⌥W"),at:rect) }
     }
     override func mouseDown(with event: NSEvent) {
         guard let kit=kit else { return }
         let at=convert(event.locationInWindow,from:nil)
-        if let (_,hit)=cells().first(where:{ $0.0.contains(at) }) { kit.say(nil,0); kit.greeting=false; kit.board?.tap(hit); return }
-        guard at.y>=headTop, at.y<headTop+BoxKit.head, let room=kit.board?.display.visibleFrame else { return }
-        drag=(from:NSEvent.mouseLocation.y,top:BoxKit.plan(room:room.height,spot:CGFloat(kit.spot),more:kit.more).top,moved:false)
+        if let (_,hit)=cells().first(where:{ $0.0.contains(at) }) {
+            guard CFAbsoluteTimeGetCurrent()-kit.openedAt>=BoardBox.settle else { return }
+            kit.say(nil); kit.greeting=false
+            if case .act(let name)=hit { kit.host?.suiteTap(name) } else { kit.board?.tap(hit) }
+            return
+        }
+        guard !kit.open || kit.plan.head.contains(at) || kit.plan.band.contains(at), let room=kit.stage?.visibleFrame.size else { return }
+        drag=(from:NSEvent.mouseLocation,at:BoxKit.spotAt(kit.edge.flat ? room.width : room.height,CGFloat(kit.spot)),moved:false)
     }
     override func mouseDragged(with event: NSEvent) {
-        guard let now=drag else { return }
-        let gone=now.from-NSEvent.mouseLocation.y
+        guard let now=drag, let kit=kit else { return }
+        let mouse=NSEvent.mouseLocation, gone=kit.edge.flat ? mouse.x-now.from.x : now.from.y-mouse.y
         guard now.moved || abs(gone)>4 else { return }
-        drag?.moved=true; kit?.move(to:now.top+gone)
+        drag?.moved=true; kit.move(to:now.at+gone)
     }
     override func mouseUp(with event: NSEvent) {
         guard let was=drag, let kit=kit else { return }
         drag=nil
-        if was.moved { UserDefaults.standard.set(kit.spot,forKey:"boardSpot"); kit.left() } else { kit.say(nil,0); kit.board?.write(); kit.entered() }
+        if was.moved { UserDefaults.standard.set(kit.spot,forKey:"boardSpot"); kit.left(); return }
+        // 연필이나 판서 칸의 머리를 누르면 다시 쓴다. 필통을 누르면 펼친다(손가락으로 누르면 스치는 일이 없다).
+        let at=convert(event.locationInWindow,from:nil), pencil=kit.open ? kit.plan.band.contains(at) : onPencil(at)
+        if pencil { kit.say(nil); kit.board?.write() }
+        kit.entered()
     }
-    static func leftRound(_ r: NSRect,_ c: CGFloat) -> NSBezierPath {
-        let path=NSBezierPath(); path.move(to:NSPoint(x:r.maxX,y:r.minY)); path.line(to:NSPoint(x:r.minX+c,y:r.minY))
-        path.curve(to:NSPoint(x:r.minX,y:r.minY+c),controlPoint1:NSPoint(x:r.minX+c*0.45,y:r.minY),controlPoint2:NSPoint(x:r.minX,y:r.minY+c*0.45))
-        path.line(to:NSPoint(x:r.minX,y:r.maxY-c))
-        path.curve(to:NSPoint(x:r.minX+c,y:r.maxY),controlPoint1:NSPoint(x:r.minX,y:r.maxY-c*0.45),controlPoint2:NSPoint(x:r.minX+c*0.45,y:r.maxY))
-        path.line(to:NSPoint(x:r.maxX,y:r.maxY)); path.close(); return path
+    // 화면 끝에 닿는 쪽은 네모나고 반대쪽만 둥글다.
+    static func shell(_ r: NSRect,_ c: CGFloat,_ edge: BoxEdge) -> NSBezierPath {
+        let out=c+3; var box=r
+        switch edge { case .right: box.size.width+=out; case .left: box.origin.x-=out; box.size.width+=out; case .top: box.origin.y-=out; box.size.height+=out; case .bottom: box.size.height+=out }
+        return NSBezierPath(roundedRect:box,xRadius:c,yRadius:c)
     }
     func write(_ text: String, in rect: NSRect, size: CGFloat, ink: NSColor) {
         let mark=NSAttributedString(string:text,attributes:[.font:NSFont.boldSystemFont(ofSize:size),.foregroundColor:ink]), box=mark.size()
         mark.draw(at:NSPoint(x:rect.midX-box.width/2,y:rect.midY-box.height/2))
     }
+    func word(_ text: String, down rect: NSRect, size: CGFloat, ink: NSColor) {
+        let top=rect.midY-CGFloat(text.count)*(size+2)/2
+        for (i,letter) in text.enumerated() { write(String(letter),in:NSRect(x:rect.minX,y:top+CGFloat(i)*(size+2),width:rect.width,height:size+2),size:size,ink:ink) }
+    }
     override func draw(_ dirtyRect: NSRect) {
         NSColor.clear.setFill(); bounds.fill(using:.copy)
-        guard let kit=kit, let board=kit.board else { return }
-        guard kit.open else {
-            // 연필 둘레의 빈 곳도 마우스를 받게 한다. 화면 끝까지 민 마우스가 연필 옆으로 새지 않는다.
-            NSColor.black.withAlphaComponent(0.005).setFill(); bounds.fill()
-            BoxKit.paintPencil(idle:!board.writing)
-            let word=BoxKit.mode(writing:board.writing), top=38-CGFloat(word.count)*6.5
-            for (i,letter) in word.enumerated() { write(String(letter),in:NSRect(x:0,y:top+CGFloat(i)*13,width:22,height:13),size:11,ink:BoxKit.tint(BoxKit.night)) }
-            return
+        guard let kit=kit else { return }
+        if kit.open { paintOpen(kit) } else { paintShut(kit) }
+    }
+    func paintShut(_ kit: BoardBox) {
+        // 그림 둘레의 빈 곳도 마우스를 받게 한다. 화면 끝까지 민 마우스가 연필 옆으로 새지 않는다.
+        NSColor.black.withAlphaComponent(0.005).setFill(); bounds.fill()
+        let m=BoxKit.turn(kit.edge), lay=NSAffineTransform()
+        lay.transformStruct=NSAffineTransformStruct(m11:m[0],m12:m[1],m21:m[2],m22:m[3],tX:m[4],tY:m[5])
+        NSGraphicsContext.saveGraphicsState(); lay.concat()
+        if let board=kit.board {
+            // 지우개 쪽은 필통 안에 들어 있다.
+            NSGraphicsContext.saveGraphicsState()
+            let down=NSAffineTransform(); down.translateX(by:8,yBy:54); down.concat(); BoxKit.paintPencil(idle:!board.writing)
+            NSGraphicsContext.restoreGraphicsState()
         }
-        let shell=BoxView.leftRound(bounds.insetBy(dx:0.5,dy:0.5),12), head=NSRect(x:0,y:headTop,width:bounds.width,height:BoxKit.head)
-        BoxKit.tint(BoxKit.navy,0.97).setFill(); shell.fill()
-        NSGraphicsContext.saveGraphicsState()
-        shell.addClip(); BoxKit.tint(BoxKit.paper).setFill(); head.fill()
-        // 막 줄을 긋고 있는 연필
-        let line=NSBezierPath(); line.move(to:NSPoint(x:10,y:head.minY+45)); line.curve(to:NSPoint(x:27,y:head.minY+45),controlPoint1:NSPoint(x:15,y:head.minY+35),controlPoint2:NSPoint(x:20,y:head.minY+54))
-        line.lineWidth=2.4; line.lineCapStyle = .round; BoxKit.tint(BoxKit.scrawl).setStroke(); line.stroke()
-        let lean=NSAffineTransform(); lean.translateX(by:28,yBy:head.minY+44); lean.rotate(byDegrees:52); lean.scale(by:0.62); lean.translateX(by:-11,yBy:-82.5); lean.concat()
-        BoxKit.paintPencil(idle:!board.writing)
+        BoxKit.paintPurse()
         NSGraphicsContext.restoreGraphicsState()
-        NSColor.white.withAlphaComponent(0.6).setStroke(); shell.lineWidth=1; shell.stroke()
-        write(BoxKit.mode(writing:board.writing),in:NSRect(x:0,y:head.minY+47,width:head.width,height:18),size:14,ink:BoxKit.tint(BoxKit.night))
+        guard let board=kit.board else { return }
+        let text=BoxKit.mode(writing:board.writing), ink=BoxKit.tint(BoxKit.night)
+        if kit.edge.flat { write(text,in:NSRect(x:71,y:kit.edge == .top ? 0 : 8,width:42,height:22),size:11,ink:ink) }
+        else { word(text,down:NSRect(x:kit.edge == .left ? 0 : 8,y:71,width:22,height:42),size:11,ink:ink) }
+    }
+    func paintOpen(_ kit: BoardBox) {
+        let sheet=kit.plan, flat=kit.edge.flat, shell=BoxView.shell(bounds.insetBy(dx:1,dy:1),16,kit.edge)
+        NSGraphicsContext.saveGraphicsState(); shell.addClip()
+        BoxKit.tint(BoxKit.green,0.98).setFill(); sheet.green.fill(); BoxKit.tint(BoxKit.cloth).setFill(); sheet.head.fill()
+        // 필통의 지퍼
+        let zip=NSBezierPath(), h=sheet.head
+        if flat { zip.move(to:NSPoint(x:h.maxX,y:h.minY+3)); zip.line(to:NSPoint(x:h.maxX,y:h.maxY-3)) } else { zip.move(to:NSPoint(x:h.minX+3,y:h.maxY)); zip.line(to:NSPoint(x:h.maxX-3,y:h.maxY)) }
+        zip.lineWidth=2; zip.setLineDash([4,3],count:2,phase:0); BoxKit.tint(BoxKit.lime).setStroke(); zip.stroke()
+        let t=sheet.title; BoxKit.paintStar(t.midX-25,t.midY-3,4.6); write("다있쌤",in:NSRect(x:t.midX-16,y:t.midY-12,width:44,height:18),size:13,ink:BoxKit.tint(BoxKit.lime))
         // 끌어 옮길 수 있다는 표시
-        BoxKit.tint(BoxKit.navy,0.4).setFill()
-        for i in 0..<3 { NSBezierPath(ovalIn:NSRect(x:head.midX-9+CGFloat(i)*7,y:head.maxY-14,width:4,height:4)).fill() }
-        let plan=BoxKit.cells(kit.button,kit.more)
-        NSColor.white.withAlphaComponent(0.25).setFill()
-        for y in plan.lines { NSRect(x:12,y:listTop+y,width:bounds.width-24,height:1).fill() }
-        for (index,(rect,hit)) in cells().enumerated() { paint(hit,rect,board,kit,over:index==hover) }
+        BoxKit.tint(BoxKit.lime,0.55).setFill()
+        for i in 0..<3 { NSBezierPath(ovalIn:NSRect(x:t.midX-8+CGFloat(i)*6.5,y:t.midY+9,width:3.4,height:3.4)).fill() }
+        if let board=kit.board {
+            BoxKit.tint(BoxKit.navy,0.98).setFill(); sheet.navy.fill()
+            // 누운 연필: 몸통 세 면과 지우개
+            let band=sheet.band, faces=board.writing ? [0xFFD75E,0xFFC42E,0xE9A51F] : BoxKit.faded, third=(flat ? band.width : band.height)/3
+            for (i,rgb) in faces.enumerated() {
+                BoxKit.tint(rgb).setFill(); let at=CGFloat(i)*third
+                (flat ? NSRect(x:band.minX+at,y:band.minY,width:third+0.5,height:band.height) : NSRect(x:band.minX,y:band.minY+at,width:band.width,height:third+0.5)).fill()
+            }
+            for (at,size,rgb) in [(0,9,0xF28B9B),(9,4,0xC9CED8)] as [(CGFloat,CGFloat,Int)] {
+                BoxKit.tint(rgb).setFill(); (flat ? NSRect(x:band.minX,y:band.minY+at,width:band.width,height:size) : NSRect(x:band.minX+at,y:band.minY,width:size,height:band.height)).fill()
+            }
+            let text=BoxKit.mode(writing:board.writing), ink=BoxKit.tint(BoxKit.night)
+            if flat { word(text,down:band.offsetBy(dx:0,dy:6),size:12.5,ink:ink) } else { write(text,in:band.offsetBy(dx:6,dy:0),size:12.5,ink:ink) }
+        }
+        NSColor.white.withAlphaComponent(0.25).setFill(); for line in sheet.lines { line.fill() }
+        NSGraphicsContext.restoreGraphicsState()
+        BoxKit.tint(BoxKit.seam).setStroke(); shell.lineWidth=2; shell.stroke()
+        for (index,(rect,hit)) in sheet.cells.enumerated() {
+            if case .act(let name)=hit { paint(name,hit,rect,kit,over:index==hover) } else if let board=kit.board { paint(hit,rect,board,kit,over:index==hover) }
+        }
+    }
+    func paint(_ name: String,_ hit: BoxHit,_ rect: NSRect,_ kit: BoardBox, over: Bool) {
+        let on=name=="fix" ? kit.fixed : name==kit.edge.rawValue ? true : kit.host?.suiteOn(name) ?? false, quiet=["home","top","bottom","left","right","next"].contains(name)
+        if on || over || quiet {
+            (on ? BoxKit.tint(BoxKit.lime) : quiet && !over ? BoxKit.tint(BoxKit.moss) : NSColor.white.withAlphaComponent(0.22)).setFill(); NSBezierPath(roundedRect:rect,xRadius:7,yRadius:7).fill()
+        }
+        let ink=BoxKit.tint(on ? BoxKit.ink : BoxKit.leaf)
+        if name=="home" { write("사이드바로",in:rect,size:11.5,ink:ink) } else { trace(BoxKit.art(hit),in:rect,ink) }
     }
     func paint(_ hit: BoxHit,_ rect: NSRect,_ board: BoardWindow,_ kit: BoardBox, over: Bool) {
         var on=false, face=BoxKit.tint(BoxKit.milk), glyph="", icon: Mark.Kind?
         switch hit {
-        case .mouse, .wipe, .screen:
+        case .mouse, .wipe:
             // 지금 누를 만한 쪽을 가장 밝게 둔다: 쓰는 동안에는 ‘마우스’(크림색), 쉬는 동안에는 ‘다시 쓰기’(노랑).
             let first=hit == .mouse, word=BoxKit.label(hit,writing:board.writing)
             (first ? BoxKit.tint(board.writing ? BoxKit.milk : BoxKit.sun,over ? 1 : 0.9) : NSColor.white.withAlphaComponent(over ? 0.3 : 0.16)).setFill()
@@ -4162,6 +4453,7 @@ final class BoxView: NSView {
         case .fix: on=kit.fixed
         case .save: break
         case .close: glyph="✕"
+        case .act: return
         }
         if on || over { (on ? BoxKit.tint(BoxKit.sun) : NSColor.white.withAlphaComponent(0.2)).setFill(); NSBezierPath(roundedRect:rect,xRadius:8,yRadius:8).fill() }
         let ink=on ? BoxKit.tint(BoxKit.night) : face
@@ -4516,6 +4808,28 @@ enum NativeHost {
         }
         send(["kind":"recorder","watching":true])
     }
+    // 통합앱의 단추 가운데 크롬에서 할 일을 이 통로로 넘겨받는다. 확장은 막대가 떠 있는 동안에만 이 통로를 연다.
+    static var watchingSuite = false, suiteTick = 0
+    static func watchSuite() {
+        let mine=String(ProcessInfo.processInfo.processIdentifier), center=DistributedNotificationCenter.default()
+        func here() { center.postNotificationName(Notification.Name("app.browsersheriff.suite.here"),object:nil,userInfo:["pid":mine],deliverImmediately:true) }
+        if !watchingSuite {
+            watchingSuite = true
+            center.addObserver(forName:Notification.Name("app.browsersheriff.suite.button"),object:nil,queue:.main) { note in
+                let which=(note.userInfo?["button"] as? String) ?? ""
+                if !which.isEmpty, note.userInfo?["to"] as? String==mine { send(["kind":"suite","button":which]) }
+            }
+            center.addObserver(forName:Notification.Name("app.browsersheriff.suite.who"),object:nil,queue:.main) { _ in here() }
+        }
+        here(); send(["kind":"suite","watching":true])
+    }
+    // 앱이 꺼지면 막대도 없다. 확장이 페이지의 책갈피를 되돌리게 알린다.
+    static func pollSuite() {
+        guard watchingSuite else { return }
+        suiteTick += 1
+        guard suiteTick%6 == 0, presenterState()["suite"] as? Bool != true else { return }
+        send(["kind":"suite","button":"closed"])
+    }
     // 시스템 설정의 ‘화면 및 시스템 오디오 녹음’ 을 연다. Chrome 에 권한을 주려면 여기서 켠다.
     static func openScreenSettings() {
         if let url=URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
@@ -4626,6 +4940,7 @@ enum NativeHost {
         case "ocr": ocr(message)
         case "recorder": recorderOut(message)
         case "recorder-watch": watchRecorder()
+        case "suite-watch": watchSuite()
         case "screen-settings": openScreenSettings()
         case "presenter": forward(message)
         case "guest": launchGuest()
@@ -4645,7 +4960,7 @@ enum NativeHost {
             var none:[String:Any]=["presenting":false,"focus":false,"pins":0,"through":0,"camera":false,"running":alive]
             // 앱이 꺼져 있으면 곧 뜰 앱은 이 판(표를 안다)이다. 떠 있는데 상태를 못 읽었으면 어느 판인지 모르니 빼 둔다
             // (확장이 오지 않을 그림을 기다리지 않게 — 예전 길로 간다).
-            if !alive { none["snipTicket"]=""; none["snipFile"]=""; none["board"]=false }
+            if !alive { none["snipTicket"]=""; none["snipFile"]=""; none["board"]=false; none["suite"]=false }
             return none
         }
         var answer:[String:Any]=["presenting":object["presenting"] as? Bool ?? false,"focus":object["focus"] as? Bool ?? false,
@@ -4653,6 +4968,7 @@ enum NativeHost {
                 "camera":object["camera"] as? Bool ?? false,"running":true]
         if let keys=object["keys"] as? String { answer["keys"]=keys }
         // 판서를 아는 앱만 싣는다. 확장은 이것이 없으면 새 앱을 받으라고 알린다.
+        if let on=object["suite"] as? Bool { answer["suite"]=on }        // 통합앱을 아는 앱만 싣는다
         if let on=object["board"] as? Bool { answer["board"]=on; answer["boardKey"]=object["boardKey"] as? String ?? ""; answer["boardSwap"]=object["boardSwap"] as? String }
         // 표를 아는 앱만 이 둘을 쓴다. 옛 앱이 떠 있으면 없으므로 확장은 예전 길로 간다.
         if let ticket=object["snipTicket"] as? String { answer["snipTicket"]=ticket; answer["snipFile"]=object["snipFile"] as? String ?? "" }
@@ -4716,7 +5032,7 @@ enum NativeHost {
         // 닫힌 통로에 써도 신호로 죽지 않게 한다(Chrome 은 이미 무시하게 해 두고 띄우지만 믿지 않는다). 쓰기는 오류로 받는다.
         signal(SIGPIPE,SIG_IGN)
         lastChange = NSPasteboard.general.changeCount
-        let timer = Timer(timeInterval:0.5,repeats:true) { _ in poll(); pollDesktop() }
+        let timer = Timer(timeInterval:0.5,repeats:true) { _ in poll(); pollDesktop(); pollSuite() }
         RunLoop.main.add(timer,forMode:.common)
         let input = FileHandle.standardInput
         Thread.detachNewThread {

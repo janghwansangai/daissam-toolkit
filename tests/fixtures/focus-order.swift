@@ -56,7 +56,7 @@ check("원 밖의 핀은 흐리고 어둡다",z.span<0.2 && z.mean<0.4 && z.mean
 let line=NSRect(x:farAt.x+165,y:farAt.y-6,width:40,height:12), clear=NSRect(x:near.x+95,y:near.y-6,width:40,height:12)
 a=look(rep,clear); z=look(rep,line)
 check("원 안의 판서는 그대로, 원 밖의 판서는 어둡다",a.red>0.6 && z.red<a.red*0.75 && z.red>0.15,"안 \(num(a.red)) 밖 \(num(z.red))")
-let kit=b.kit!.frame; host.veil!.alphaValue=0; pump(0.1); let bare=shoot(); host.veil!.alphaValue=1; pump(0.1); let kept=look(rep,kit.insetBy(dx:3,dy:10)), was=look(bare,kit.insetBy(dx:3,dy:10))
+b.kit!.setOpen(true); let kit=b.kit!.frame; host.veil!.alphaValue=0; pump(0.1); let bare=shoot(); host.veil!.alphaValue=1; pump(0.1); let kept=look(rep,kit.insetBy(dx:3,dy:10)), was=look(bare,kit.insetBy(dx:3,dy:10))
 check("도구 상자는 어두워지지 않는다",abs(kept.mean-was.mean)<0.04,"\(num(was.mean)) → \(num(kept.mean))")
 // 되먹임이 없는가: 가만히 두어도 점점 어두워지지 않는다
 let dull=look(rep,pinOut).mean; pump(1.2); rep=shoot(); check("시간이 지나도 더 어두워지지 않는다",abs(look(rep,pinOut).mean-dull)<0.03,"\(num(dull)) → \(num(look(rep,pinOut).mean))")

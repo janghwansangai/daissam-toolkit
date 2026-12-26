@@ -860,7 +860,13 @@ function cmdRest(){
   clearTimeout(cmdIdle);
   cmdIdle=setTimeout(()=>{ try{cmdPort?.disconnect();}catch{} cmdPort=null; },20000);
 }
+// 앱의 답에는 통합앱(막대)이 떠 있는지도 실려 온다. 어디서 물었든 여기서 맞춘다.
 async function presenterSay(payload){
+  const reply=await presenterAsk(payload);
+  if(typeof reply?.suite==='boolean')suiteSet(reply.suite).catch(()=>{});
+  return reply;
+}
+async function presenterAsk(payload){
   const port=cmdConnect();
   if(!port)return chrome.runtime.sendNativeMessage(HOST,payload);
   return new Promise((ok,no)=>{
@@ -899,6 +905,49 @@ function badgeConnect(){
   port.postMessage({type:'recorder-watch'});
   return port;
 }
+// ── 다있쌤판서통합앱(v0.48.1) ─────────────────────────────────────────────
+// 모니터 끝에 붙는 막대는 발표 도우미 앱이 그린다. 막대가 떠 있는 동안에만 통로를 하나 열어 두고, 막대의 단추 가운데
+// 선택 영역 캡처(캡처 탭의 ‘캡처 후’ 설정대로 하려고)와 막대가 닫힌 소식을 받는다. 그동안 페이지의 책갈피는 숨는다(sideTabView).
+let suitePort=null,suiteTurn=Promise.resolve();
+function suiteConnect(){
+  if(suitePort)return;
+  let port;
+  try{ port=chrome.runtime.connectNative(HOST); }catch{ return; }
+  suitePort=port;
+  port.onMessage.addListener(message=>{ if(message?.kind==='suite'&&message.button)suiteButton(String(message.button)); });
+  // 도우미가 저 혼자 끝났다. 막대가 아직 떠 있으면 다음에 앱과 말할 때 다시 잇는다.
+  port.onDisconnect.addListener(()=>{ void chrome.runtime.lastError; if(suitePort===port){suitePort=null;suiteSet(false).catch(()=>{});} });
+  try{ port.postMessage({type:'suite-watch'}); }catch{ suitePort=null; }
+}
+// 앱에 아무것도 묻지 않는 사람(앱이 없는 사람)에게는 저장소에 아무것도 남지 않는다.
+function suiteSet(on){
+  suiteTurn=suiteTurn.catch(()=>{}).then(async()=>{
+    if(on)suiteConnect();
+    else if(suitePort){const port=suitePort;suitePort=null;try{port.disconnect();}catch{}}
+    const {suite}=await chrome.storage.session.get('suite');
+    if((suite===true)===on)return;
+    if(on)await chrome.storage.session.set({suite:true});else await chrome.storage.session.remove('suite');
+    await sideTabTell();
+  });
+  return suiteTurn;
+}
+// 여기 적힌 것만 받는다. 잠겨 있으면 하지 않고 까닭을 알린다(sidePick → runCapture 가 본다).
+function suiteButton(button){
+  if(button==='closed'){suiteSet(false).catch(()=>{});return;}
+  if(button==='area')exclusive(async()=>{ await ready; return sidePick('snip-save','',150); }).catch(()=>{});
+}
+// 도크의 ⧉: 통합앱을 아는 앱이 있으면 모니터 끝의 막대로 띄운다. 앱이 없거나 옛 앱이면 지금까지처럼 작은 도크 창을 연다.
+async function suiteOrDock(spot){
+  const known=await presenterSay({type:'presenter',action:'state'}).catch(()=>null);
+  if(typeof known?.suite==='boolean'&&known.ok!==false){
+    const made=await presenterSay({type:'presenter',action:'suite'}).catch(()=>null);
+    if(made&&made.ok!==false)return {app:true};
+  }
+  await dockPop(spot);
+  return {app:false};
+}
+// 서비스 워커가 쉬었다 깨면 통로가 없다. 막대가 떠 있다고 적혀 있으면 다시 잇는다. 그사이 닫혔으면 도우미가 곧 알려 준다.
+chrome.storage.session.get('suite').then(({suite})=>{ if(suite===true)suiteConnect(); }).catch(()=>{});
 // 마지막으로 쓰던 '보통' 창을 기억한다. 도크 창(팝업)에서 캡처를 부르면 어느 탭을 찍을지
 // 알 길이 없어 쓰는 값이다(예전에는 그 자리에서 '탭을 찾지 못했습니다' 로 끝났다).
 // lastNormalWindow 는 사이드바를 열 창(도크의 ☰), lastWebWindow 는 찍을 창이다 — 앱처럼 연 창 · 사이트의 작은 창도 웹페이지면 든다.
@@ -939,8 +988,9 @@ async function sideMark(windowId,open){
 async function sideTabView(windowId){
   const {sideAutoHide,sideTabSpot,manyScreens}=await chrome.storage.local.get(['sideAutoHide','sideTabSpot','manyScreens']);
   const on=sideAutoHide===true,spot=Number.isFinite(sideTabSpot)?Math.min(1,Math.max(0,sideTabSpot)):.5;
-  const s=await state();
-  if(!on||sideHold>0||recordWindow||s.locked)return {on,show:false,spot};
+  const s=await state(),{suite}=await chrome.storage.session.get('suite');
+  // 모니터 끝에 통합앱이 떠 있으면 같은 단추가 두 벌이 된다. 닫힐 때까지 쉰다.
+  if(!on||sideHold>0||recordWindow||s.locked||suite===true)return {on,show:false,spot};
   // 보통 브라우저 창에만 보인다. 앱처럼 연 창(설치한 웹앱 · --app)과 사이트가 띄운 작은 창(로그인 · 결제)도 웹페이지라 이 스크립트가
   // 들어가지만, 거기서는 사이드바가 열리지 않고(sidePanel.open 은 성공이라 답한다 — 156 실측) 캡처는 다른 창을 찍는다(사용자 보고).
   // on 은 그대로 준다: 그 탭이 보통 창으로 옮겨 가면 크기가 바뀔 때 다시 물어 책갈피가 돌아온다. 잠금(guard.js)은 이것과 따로 모든 창에 있다.
@@ -1038,7 +1088,7 @@ async function sideDock(action,tab,room){
   if(action==='lock')return lock('button');
   if(action==='pop'){
     const win=await chrome.windows.get(tab.windowId);
-    return dockPop({left:Math.round((win.left||0)+((win.width||DOCK_SIZE.width)-DOCK_SIZE.width)/2),top:(win.top||0)+12});
+    return suiteOrDock({left:Math.round((win.left||0)+((win.width||DOCK_SIZE.width)-DOCK_SIZE.width)/2),top:(win.top||0)+12});
   }
   if(action==='away')return otherMonitor(room,AWAY_SIZE);
   throw new Error('알 수 없는 도크 단추입니다.');
@@ -1175,7 +1225,7 @@ chrome.runtime.onMessage.addListener((m,sender,reply)=>{
     }
     // 사이드바 · 따로 띄운 도크의 선택 영역. {tab:true} 면 부른 쪽이 탭 안에서 고른다.
     if(m.type==='area-pick')return areaPick();
-    if(m.type==='dock-pop'){const room=cleanRoom(m.room);return dockPop({left:middle(room,DOCK_SIZE).left,top:room.top+12});}
+    if(m.type==='dock-pop'){const room=cleanRoom(m.room);return suiteOrDock({left:middle(room,DOCK_SIZE).left,top:room.top+12});}
     // 사이드바(붙어 있는 것 · 띄운 창)와 도크 창의 ‘다른 모니터로’. 창이 스스로 부르면 그 창을 옮긴다.
     if(m.type==='other-monitor'){
       if((await state()).locked)throw new Error('먼저 프로필 잠금을 해제하세요.');

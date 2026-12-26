@@ -215,11 +215,11 @@ event('ui-font','change',saveLook);
 event('ui-size','input',saveLook);
 event('ui-track','input',saveLook);
 loadLook().catch(()=>{});
-// 도크만 따로 띄운다. 단추 줄 하나짜리 작은 창이고, 자리는 사용자가 끌어 옮긴다.
-// 처음에는 화면 위쪽 가운데. 한 번 옮기면 그 자리를 기억해 다음에도 거기서 열린다.
+// 도크를 모니터 끝에 붙는 막대(다있쌤판서통합앱)로 띄운다. 앱이 그린다. 앱이 없으면 단추 줄 하나짜리 작은 창을 연다 —
+// 처음에는 화면 위쪽 가운데이고, 한 번 옮기면 그 자리를 기억해 다음에도 거기서 열린다.
 event('dock-pop','click',async()=>{
-  await api('dock-pop',{room:roomHere()});
-  notice('도크 창을 띄웠습니다. 제목 표시줄을 끌어 원하는 자리에 두세요.');
+  const {app}=await api('dock-pop',{room:roomHere()});
+  notice(app?'다있쌤판서통합앱을 모니터 끝에 띄웠습니다. 필통에 마우스를 올리면 펼쳐지고, 화살표를 누르면 그쪽 끝으로 옮겨 갑니다.':'도크 창을 띄웠습니다. 제목 표시줄을 끌어 원하는 자리에 두세요.');
 });
 event('dock-present','click',async()=>{$('present-start').click();});
 event('dock-stop','click',async()=>{$('present-stop').click();});

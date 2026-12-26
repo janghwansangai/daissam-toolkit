@@ -49,7 +49,7 @@ host.clearPins()
 let first=all[0], second=all[1]
 func press(_ hit: BoxHit) {
     guard let board=host.board, let box=board.kit else { check("상자가 없다 \(hit)",false); return }
-    box.setOpen(true); let face=box.face
+    box.setOpen(true); box.openedAt=0; let face=box.face
     guard let r=face.cells().first(where:{ $0.1==hit })?.0 else { check("단추를 찾지 못함 \(hit)",false); return }
     let p=face.convert(NSPoint(x:r.midX,y:r.midY),to:nil)
     for t in [NSEvent.EventType.leftMouseDown,.leftMouseUp] { let e=NSEvent.mouseEvent(with:t,location:p,modifierFlags:[],timestamp:0,windowNumber:box.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:1)!; t == .leftMouseDown ? face.mouseDown(with:e) : face.mouseUp(with:e) }
@@ -59,12 +59,12 @@ func press(_ hit: BoxHit) {
 func quietly() { host.board?.ignoresMouseEvents=true }
 func strike(_ code: UInt16) { guard let b=host.board, let view=b.canvas else { return }; for t in [NSEvent.EventType.keyDown,.keyUp] { let e=NSEvent.keyEvent(with:t,location:.zero,modifierFlags:[],timestamp:0,windowNumber:b.windowNumber,context:nil,characters:"",charactersIgnoringModifiers:"",isARepeat:false,keyCode:code)!; t == .keyDown ? view.keyDown(with:e) : view.keyUp(with:e) }; quietly() }
 func fits(_ b: BoardWindow,_ s: NSScreen)->Bool { b.frame==s.frame && b.stage==s.frame && b.kit!.frame.maxX==s.visibleFrame.maxX && s.visibleFrame.insetBy(dx:-1,dy:-1).contains(b.kit!.frame) }
-func boards()->Int { NSApp.windows.filter{ ($0 is BoardWindow || $0 is BoardBox) && $0.isVisible }.count }
+func boards()->Int { NSApp.windows.filter{ $0 is BoardWindow && $0.isVisible }.count }
 TestMouse.at=centre(first); host.openBoard(); quietly(); live(0.1); let was=host.board!
-check("판서: 모니터가 두 대면 상자에 ‘다른 모니터’ 가 있다",was.kit!.more && was.kit!.face.cells().contains{ $0.1 == .screen } && fits(was,first),"\(was.kit!.frame)")
+check("판서: 모니터가 두 대면 상자에 ‘다른 모니터’ 가 있다",was.kit!.many && was.kit!.face.cells().contains{ $0.1 == .act("next") } && fits(was,first),"\(was.kit!.frame)")
 press(.tool(.marker)); press(.color(3)); press(.heft(2)); drag(was,[(200,500),(500,500)]); drag(was,[(200,400),(500,420)]); let wrote=was.marks
-press(.screen); let there=host.board!
-check("판서: 누르면 상자째 다른 모니터로 간다",there !== was && fits(there,second) && !was.isVisible && boards()==2,"\(there.frame) 창 \(boards())")
+press(.act("next")); let there=host.board!
+check("판서: 누르면 상자째 다른 모니터로 간다",there !== was && fits(there,second) && !was.isVisible && boards()==1,"\(there.frame) 창 \(boards())")
 check("판서: 도구 · 색 · 굵기와 쓰던 중인 것이 그대로",there.writing && there.tool == .marker && there.inkIndex==3 && there.heftIndex==2 && there.marks.isEmpty && there.canBecomeKey)
 check("판서: 옮긴 창이 글쇠를 받는다",until{ there.isKeyWindow })
 drag(there,[(100,300),(300,300)]); check("판서: 옮긴 화면에 써진다",there.marks.count==1)
@@ -73,13 +73,13 @@ let folder=FileManager.default.urls(for:.desktopDirectory,in:.userDomainMask)[0]
 func photoOf(_ s: NSScreen)->NSImage? { var made: CGImage?, done=false; if #available(macOS 14.0,*) { Task { @MainActor in made=await host.photo(of:s,hiding:host.ownTools); done=true }; _=until(5){ done } }; return made.map{ NSImage(cgImage:$0,size:s.frame.size) } }
 if let shot=photoOf(second) { let c=rgb(shot,(60+100)/second.frame.width,(120+75)/second.frame.height), pen=rgb(shot,200/second.frame.width,1-300/second.frame.height), away=rgb(shot,200/second.frame.width,1-240/second.frame.height)
     check("판서: 저장할 그림은 판서가 있는 모니터이고 쓴 것이 담긴다",like(c,[true,false,false]) && zip(pen,away).contains{ abs($0-$1)>0.05 },"카드 \(c) 글씨 \(pen) 바탕 \(away)") } else { check("판서: 옮긴 모니터를 읽는다",false) }
-press(.screen); let back=host.board!
+press(.act("next")); let back=host.board!
 check("판서: 돌아오면 두고 온 것이 그대로 보인다",fits(back,first) && back.marks.count==wrote.count && zip(back.marks,wrote).allSatisfy{ $0.points==$1.points && $0.width==$1.width } && back.tool == .marker)
 press(.undo); check("판서: 돌아온 뒤에도 되돌리기가 이어진다",back.marks.count==1); press(.redo); check("판서: 다시 하기도",back.marks.count==2)
-press(.ground); press(.screen); check("판서: 칠판은 그 모니터에 두고 간다",host.board!.ground == .clear && host.board!.marks.count==1); press(.screen); check("판서: 돌아오면 칠판도 그대로",host.board!.ground != .clear); press(.ground); press(.ground); press(.ground)
+press(.ground); press(.act("next")); check("판서: 칠판은 그 모니터에 두고 간다",host.board!.ground == .clear && host.board!.marks.count==1); press(.act("next")); check("판서: 돌아오면 칠판도 그대로",host.board!.ground != .clear); press(.ground); press(.ground); press(.ground)
 check("판서: 바탕을 되돌리면 화면 위에 쓴 것이 나온다",host.board!.ground == .clear && host.board!.marks.count==2)
 // 마우스를 쓰는 중에 옮기기
-press(.mouse); press(.screen); let resting=host.board!
+press(.mouse); press(.act("next")); let resting=host.board!
 check("판서: 마우스를 쓰는 중에 옮기면 마우스를 쓰는 채로",!resting.writing && !resting.canBecomeKey && resting.ignoresMouseEvents && resting.kit!.isVisible && fits(resting,second) && resting.isVisible && !resting.isKeyWindow)
 TestMouse.at=centre(first); host.boardSwitch(); quietly(); check("판서: 마우스가 있는 모니터에서 ⌃⌥W 를 누르면 그리로 와서 쓴다",host.board!.stage==first.frame && host.board!.writing && host.board!.marks.count==2)
 strike(49); check("판서: 스페이스바 → 마우스",!host.board!.writing); host.boardSwitch(); quietly(); check("판서: ⌃⌥W → 쓰기",host.board!.writing)
@@ -96,19 +96,25 @@ for (i,s) in all.enumerated() {
     check("확대: 모니터 \(i+1) 에서 켜진다",until{ host.active && b.sight.scale>1 && host.window?.frame==s.frame } && host.quiet && host.displayID==b.number,"\(b.sight.scale) \(host.window?.frame ?? .zero)")
     let corner=b.sight.corner; TestMouse.at=NSPoint(x:s.frame.minX+s.frame.width*0.75,y:centre(s).y); check("확대: 모니터 \(i+1) 에서 마우스를 따라간다",until{ b.sight.corner.x>corner.x+20 },"\(b.sight.corner)")
     press(.mouse); live(0.1); check("확대: 모니터 \(i+1) 에서 마우스를 써도 그대로",b.sight.scale>1 && host.active)
-    press(.screen); let n=host.board!; check("확대: 옮기면 원래 크기로 돌아가고 남는 창이 없다",n !== b && host.scale==1 && !host.active && host.window==nil && n.sight.scale==1 && !b.isVisible)
+    press(.act("next")); let n=host.board!; check("확대: 옮기면 원래 크기로 돌아가고 남는 창이 없다",n !== b && host.scale==1 && !host.active && host.window==nil && n.sight.scale==1 && !b.isVisible)
     host.closeBoard(); host.boardLeft=[]; live(0.05)
 }
 // 5. 발표 중(판서가 켜진 채)에 마우스가 다른 모니터로 가면 발표가 따라가고, 떠난 모니터의 확대는 남는다
 TestMouse.at=centre(first); host.startAction(); check("발표: 켜진다",until(8){ host.active }); host.openBoard(); quietly(); host.scale=2; host.updatePointer(); live(0.1)
 check("발표: 판서가 확대한 화면과 맞는다",until{ host.board!.sight.scale==2 })
 TestMouse.at=centre(second); check("발표: 마우스를 따라 옮겨 간다",until(8){ host.screen?.frame==second.frame && !host.moving && host.parked.count==1 },"\(host.parked.count)"); check("발표: 떠난 모니터의 판서는 확대한 채 남는다",until{ host.board!.sight.scale==2 })
-press(.screen); check("발표: 판서를 옮겨도 발표와 떠난 모니터의 확대는 그대로",host.active && !host.quiet && host.board!.stage==second.frame && host.parked.count==1 && host.board!.sight.scale==1)
+press(.act("next")); check("발표: 판서를 옮겨도 발표와 떠난 모니터의 확대는 그대로",host.active && !host.quiet && host.board!.stage==second.frame && host.parked.count==1 && host.board!.sight.scale==1)
 host.stopAction(); host.closeBoard(); check("발표: 끄면 창이 남지 않는다",boards()==0 && host.parked.isEmpty && host.window==nil)
 // 6. 모니터를 뺐을 때
 host.boardLeft=[]; TestMouse.at=centre(second); host.openBoard(); quietly(); live(0.05); drag(host.board!,[(100,300),(300,300)])
 TestScreens.gone=host.board!.number; TestMouse.at=centre(first); host.displayChanged(); check("분리: 판서하던 모니터가 빠지면 끝나고 쓴 것은 남는다",host.board==nil && boards()==0 && host.boardLeft.count==1)
-host.openBoard(); quietly(); live(0.05); check("분리: 한 대뿐이면 ‘다른 모니터’ 가 없다",!host.board!.kit!.more && !host.board!.kit!.face.cells().contains{ $0.1 == .screen }); press(.undo); check("분리: ↶ 로 되살아난다",host.board!.marks.count==1 && host.board!.stage==first.frame)
-TestScreens.gone=nil; host.displayChanged(); check("연결: 다시 꽂으면 단추가 돌아온다",host.board!.kit!.more)
+host.openBoard(); quietly(); live(0.05); check("분리: 한 대뿐이면 ‘다른 모니터’ 가 없다",!host.board!.kit!.many && !host.board!.kit!.face.cells().contains{ $0.1 == .act("next") }); press(.undo); check("분리: ↶ 로 되살아난다",host.board!.marks.count==1 && host.board!.stage==first.frame)
+TestScreens.gone=nil; host.displayChanged(); check("연결: 다시 꽂으면 단추가 돌아온다",host.board!.kit!.many)
+// 7. 판서 없이 필통만 옮기기(사용자 요청, 2026-12-26)
+host.closeBoard(); let bar=host.box!; host.showBox(on:first,4); check("필통: 이 모니터에 붙는다",bar===host.box && first.visibleFrame.contains(bar.frame) && bar.board==nil)
+host.suiteTap("next"); check("필통: 가운데를 누르면 다른 모니터로",second.visibleFrame.contains(bar.frame) && bar.home==Presenter.number(of:second)); for name in ["left","top","bottom","right"] { host.suiteTap(name); if !second.visibleFrame.contains(bar.frame) { check("필통: 다른 모니터의 \(name)",false,"\(bar.frame)") } }
+host.suiteTap("next"); check("필통: 한 번 더 누르면 돌아온다",first.visibleFrame.contains(bar.frame)); host.suiteTap("next")
+TestScreens.gone=Presenter.number(of:second); host.displayChanged(); check("필통: 붙어 있던 모니터가 빠지면 남은 화면으로 온다",first.visibleFrame.contains(bar.frame) && bar.isVisible); TestScreens.gone=nil; host.displayChanged()
+check("필통: 다시 꽂으면 있던 모니터로 돌아간다",second.visibleFrame.contains(bar.frame),"\(bar.frame)"); host.closeBox()
 host.closeBoard(); live(0.1); check("시험을 마치면 창이 남지 않는다",boards()==0 && covers().isEmpty)
 print(bad==0 ? "DONE 0 실패" : "DONE \(bad) 실패"); exit(bad==0 ? 0 : 1)
